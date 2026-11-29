@@ -1,0 +1,25 @@
+name: Native Workers AI reserves
+on:
+  push:
+    branches: [fix/native-workers-ai-reserves-20261129]
+    paths: ['sanko-rebuild-clean/**','.github/workflows/native-workers-ai-reserves.yml','wrangler.toml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Run conversation, failover and scoped Qwen tests
+        run: |
+          npm --prefix sanko-rebuild-clean test
+          ! grep -Ei 'groq|openrouter' sanko-rebuild-clean/engine/provider-cascade.mjs wrangler.toml
+      - name: Compile real production entry without deployment
+        run: |
+          npm install --prefix sanko-rebuild-clean --no-save --no-package-lock wrangler@4
+          npx --yes --prefix sanko-rebuild-clean wrangler deploy --config wrangler.toml --dry-run --outdir /tmp/heroes-bundle
