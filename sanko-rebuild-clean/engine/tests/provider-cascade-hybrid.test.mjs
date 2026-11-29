@@ -2,35 +2,56 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {HERO_MODELS,heroRunCascade,HeroCascadeAdapter,heroProviderStatus} from '../provider-cascade.mjs';
 import {readHybridEvidence,QWEN_EMBEDDING} from '../../runtime/hybrid-knowledge.mjs';
-const env={GEMINI_API_KEY:'synthetic',GROQ_API_KEY:'synthetic',GROQ_FREE_TIER:'true',OPENROUTER_API_KEY:'synthetic'};
+const env={GEMINI_API_KEY:'synthetic',AI:{run:async()=>compatibleOK()}};
 const contents=[{role:'user',parts:[{text:'Кто твой отец?'}]}];
 const geminiOK=()=>Response.json({candidates:[{finishReason:'STOP',content:{parts:[{text:'Здрав будь!'}]}}],usageMetadata:{promptTokenCount:5000,candidatesTokenCount:5,totalTokenCount:5005}});
-const compatibleOK=()=>Response.json({choices:[{finish_reason:'stop',message:{content:'Здрав будь!'}}],usage:{prompt_tokens:5000,completion_tokens:5,total_tokens:5005}});
+const compatibleOK=()=>({choices:[{finish_reason:'stop',message:{content:'Здрав будь!'}}],usage:{prompt_tokens:5000,completion_tokens:5,total_tokens:5005}});
 const run=(transport,options={})=>heroRunCascade(env,'test system',contents,{transport,cooldown:new Map(),...options});
 test('only primary called on success, real usage unchanged',async()=>{
  const calls=[];const r=await run(async(u,o)=>{calls.push(JSON.parse(o.body));return geminiOK();});
  assert.equal(r.model,HERO_MODELS[0].id);assert.equal(calls.length,1);assert.equal(r.attempts.length,1);
  assert.equal(r.usage.promptTokenCount,5000);assert.equal(r.fallbackUsed,false);
 });
-test('ordered four Gemini retries then Groq, no parallel calls, same prompt',async()=>{
+test('four Gemini then native GLM; same prompt, sequential, no extra HTTP',async()=>{
  const calls=[];let active=0;
- const r=await run(async(u,o)=>{assert.equal(active++,0);const b=JSON.parse(o.body);calls.push({u,b});await Promise.resolve();active--;
- return u.includes('groq.com')?compatibleOK():Response.json({}, {status:429});});
+ const r=await heroRunCascade({...env,AI:{run:async(id,body,options)=>{
+ assert.equal(active++,0);calls.push({id,body,options});active--;return compatibleOK();}}},
+ 'test system',contents,{cooldown:new Map(),transport:async(u,o)=>{
+ assert.equal(active++,0);calls.push({u,b:JSON.parse(o.body)});await Promise.resolve();active--;
+ return Response.json({}, {status:429});}});
  assert.equal(calls.length,5);assert.deepEqual(calls.slice(0,4).map(x=>x.u.split('/').pop().split(':')[0]),HERO_MODELS.slice(0,4).map(m=>m.id));
- assert.equal(calls[4].b.model,'qwen/qwen3.8-27b');assert.equal(calls[4].b.reasoning_effort,'none');
- assert.equal(calls[4].b.messages[0].content,'test system');
+ assert.equal(calls[4].id,'@cf/zai-org/glm-4.7-flash');assert.equal(calls[4].body.messages[0].content,'test system');
+ assert.equal(calls[4].options.rejectIfBusy,true);assert.equal(calls[4].body.max_completion_tokens,768);
  assert.equal(r.attempts.length,5);assert.equal(r.usage.promptTokenCount,5000);assert(r.fallbackUsed);
 });
-test('OpenRouter only explicit free ID, zero-price cap and no implicit provider fallback',async()=>{
- const calls=[];const r=await run(async(u,o)=>{calls.push({u,b:JSON.parse(o.body)});return u.includes('openrouter.ai')?compatibleOK():Response.json({}, {status:503});});
- assert.equal(calls.length,6);const b=calls[5].b;assert(b.model.endsWith(':free'));
- assert.deepEqual(b.provider,{max_price:{prompt:0,completion:0},allow_fallbacks:false});assert.equal(r.provider,'openrouter');
+test('GLM capacity failure then Qwen via existing binding',async()=>{
+ const calls=[];const r=await heroRunCascade({...env,AI:{run:async(id,body)=>{
+ calls.push(id);if(calls.length===1)throw Object.assign(Error('3040: Capacity temporarily exceeded'),{code:3040});
+ return compatibleOK();}}},'s',contents,{cooldown:new Map(),transport:async()=>Response.json({}, {status:503})});
+ assert.deepEqual(calls,['@cf/zai-org/glm-4.7-flash','@cf/qwen/qwen3.8-27b']);
+ assert.equal(r.model,calls[1]);assert.equal(r.provider,'cloudflare');assert.equal(r.attempts.length,6);
 });
-test('missing keys or unconfirmed free Groq tier are skipped, not attempted',async()=>{
- const calls=[];const r=await heroRunCascade({GEMINI_API_KEY:'x',GROQ_API_KEY:'x'},'test',contents,
+test('account-wide free quota exhaustion stops both native reserves until UTC reset',async()=>{
+ const calls=[];const cooldown=new Map();const clock=()=>1000;
+ const e={...env,AI:{run:async(id)=>{calls.push(id);throw Object.assign(Error('3036: daily free allocation'),{code:3036});}}};
+ const opts={cooldown,clock,transport:async()=>Response.json({}, {status:429})};
+ const r=await heroRunCascade(e,'s',contents,opts);assert.equal(r.reason,'provider_quota');
+ assert.equal(calls.length,1);assert.equal(cooldown.get('cloudflare/account'),86400000);
+ await heroRunCascade(e,'s',contents,opts);assert.equal(calls.length,1);
+});
+test('missing AI binding skips native reserves; no extra credentials required',async()=>{
+ const calls=[];const r=await heroRunCascade({GEMINI_API_KEY:'x'},'test',contents,
  {cooldown:new Map(),transport:async u=>{calls.push(u);return Response.json({}, {status:404});}});
- assert.equal(r.ok,false);assert.equal(calls.length,4);assert(!calls.some(u=>u.includes('groq.com')));
- assert.equal(heroProviderStatus({GROQ_API_KEY:'x'}).find(x=>x.provider==='groq').configured,false);
+ assert.equal(r.ok,false);assert.equal(calls.length,4);assert(calls.every(u=>u.includes('generativelanguage.googleapis.com')));
+ assert.equal(heroProviderStatus({AI:{run:async()=>{}}}).filter(x=>x.configured).length,2);
+});
+test('native safety refusal and paid-plan rejection never trigger another reserve',async()=>{
+ for(const failure of [()=>({choices:[{finish_reason:'content_filter'}]}),()=>{throw Object.assign(Error('5035: paid plan required'),{code:5035});}]){
+ let calls=0;
+ const r=await heroRunCascade({...env,AI:{run:async()=>{calls++;return failure();}}},'s',contents,
+ {cooldown:new Map(),transport:async()=>Response.json({}, {status:429})});
+ assert.equal(r.ok,false);assert.equal(calls,1);
+ }
 });
 test('safety blocks and bad requests never bypassed by other providers',async()=>{
  for(const fixture of [()=>Response.json({promptFeedback:{blockReason:'SAFETY'}}),()=>Response.json({}, {status:400}),()=>Response.json({}, {status:401}),()=>Response.json({}, {status:403})]){
