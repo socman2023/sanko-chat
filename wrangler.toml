@@ -27,7 +27,9 @@ VK_OWNER_USER_ID = "1029851985"
 # Primary is used first; fallbacks only for retryable overload, timeout,
 # transient API errors or empty/truncated answers. Billing tier unchanged.
 GEMINI_MODEL_ORDER = "gemini-3.5-flash-lite,gemini-3.1-flash-lite,gemini-3.6-flash,gemini-3.8-flash"
-# Single primary model used by the clean provider adapter.
+# Primary plus shared ordered cascade in engine/provider-cascade.mjs.
+# Groq is enabled only with GROQ_API_KEY and GROQ_FREE_TIER=true in Cloudflare.
+# OpenRouter uses only explicit :free model with a zero-price provider filter.
 GEMINI_MODEL = "gemini-3.5-flash-lite"
 STAGING_MODE = "false"
 ENABLE_REAL_MODEL = "true"
