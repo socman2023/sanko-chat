@@ -6,9 +6,9 @@ import {buildCurrentContext} from '../chronicle/current-context.mjs';
 import {readRecentD1} from '../chronicle/live-snapshot.mjs';
 import {buildPersonaInstructions} from '../engine/persona.mjs';
 import {answerAsSanko} from '../engine/conversation.mjs';
-import {GeminiAdapter} from '../engine/gemini-adapter.mjs';
+import {HeroCascadeAdapter,heroProviderStatus} from '../engine/provider-cascade.mjs';
 import {admit,storeTurn,storeTokenAttempt,QUOTAS} from './guard-store.mjs';
-import {readCanonicalEvidence} from './knowledge-search.mjs';
+import {readHybridEvidence} from './hybrid-knowledge.mjs';
 import {createAdminApi} from './admin-api.mjs';
 import {loadProductionPersona} from './production-persona.mjs';
 import {createAdminUiRoutes} from './admin-ui-routes.mjs';
@@ -124,8 +124,7 @@ async function loadContext(env,today){
 /** Injectable dependencies are for offline testing only; production uses bindings. */
 export function createSankoHandler({personaLoader=async (env,message,history)=>env?.STAGING_MODE==='true'?loadApprovedPersona(env):loadProductionPersona(env,message,history),
   contextLoader=loadContext,knowledgeLoader=async (env,question)=>
-    readCanonicalEvidence({db:env.GUARD_DB,question}),modelFactory=env=>new GeminiAdapter({
-    apiKey:env.GEMINI_API_KEY,model:env.GEMINI_MODEL}),
+    readHybridEvidence(env,question),modelFactory=env=>new HeroCascadeAdapter(env),
   quota=admit,saveTurn=storeTurn,saveUsage=storeTokenAttempt,
   now=()=>Date.now(),adminApi=createAdminApi(),adminUi=createAdminUiRoutes(),
   stagingMandatory=false,productionHealth=false,vkVerifier=verifyVkLaunch,
@@ -149,6 +148,8 @@ export function createSankoHandler({personaLoader=async (env,message,history)=>e
       character:'sanko',engine:productionHealth?'sanko-clean-3.0.0':'clean-not-deployed',
       requiresApprovedPersona:true,
       realGeminiEnabled:env?.ENABLE_REAL_MODEL==='true',
+      modelCascade:heroProviderStatus(env),
+      vectorSearchConfigured:!!(env?.AI?.run&&env?.KNOWLEDGE?.query),
       quota:env?.STAGING_MODE==='true'?STAGING_QUOTAS:QUOTAS,
       diarySync:await diaryHealth(env,now())},200,origin);
     if(request.method==='POST'&&path==='/api/session'){
@@ -195,9 +196,11 @@ export function createSankoHandler({personaLoader=async (env,message,history)=>e
       history:body.history,message:body.message,
       confirmedOleshka:verified?.userId===OLESHKA_VK_ID});
     try {
-      if(result.providerCalls>0)await saveUsage({db:env.GUARD_DB,requestId:accepted.requestId,
-        day,model:result.model||env.GEMINI_MODEL,
-        usage:result.usage,result:result.ok?'answered':result.error});
+      // Each attempted model is recorded, including failed/truncated responses.
+      const attempts=Array.isArray(result.attempts)?result.attempts:result.providerCalls>0?
+        [{model:result.model||env.GEMINI_MODEL,usage:result.usage,result:result.ok?'answered':result.error}]:[];
+      for(const attempt of attempts)await saveUsage({db:env.GUARD_DB,requestId:accepted.requestId,
+        day,model:attempt.model,usage:attempt.usage,result:attempt.result});
       await saveTurn({db:env.GUARD_DB,requestId:accepted.requestId,
         conversationId:body.conversationId,message:body.message,
         reply:result.ok?result.reply:'',model:result.ok?result.model:'',
@@ -206,7 +209,7 @@ export function createSankoHandler({personaLoader=async (env,message,history)=>e
     if(!result.ok)return response({error:result.error,providerCode:result.diagnostic||null},
       result.error==='response_quality_failed'?422:503,origin);
     return response({conversationId:body.conversationId,reply:result.reply,
-      model:result.model,
+      model:result.model,fallbackUsed:result.fallbackUsed===true,
       contextMetrics:{inputTokens:Number.isSafeInteger(result.usage?.promptTokenCount)?
         result.usage.promptTokenCount:null,
         totalTokens:Number.isSafeInteger(result.usage?.totalTokenCount)?
@@ -214,7 +217,8 @@ export function createSankoHandler({personaLoader=async (env,message,history)=>e
         inputChars:result.approxInputChars||null,
         approvedProfileFullChars:persona.profileSelection?.fullChars||null,
         approvedProfileSelectedChars:persona.profileSelection?.selectedChars||0},
-      knowledge:{latestPublicationDay:context.lastKnownPublicationDay,
+      knowledge:{vectorStatus:knowledge?.vectorStatus||'not_requested',
+        vectorHits:knowledge?.vectorHits||0,latestPublicationDay:context.lastKnownPublicationDay,
         todayHasVerifiedPersonalFacts:context.hasVerifiedTodayEvents}},200,origin);
   }};
 }
