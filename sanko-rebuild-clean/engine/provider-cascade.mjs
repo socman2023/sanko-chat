@@ -66,11 +66,11 @@ async function heroCallCompatible(env,item,system,contents,maxOutputTokens,timeo
   return reply&&finish==='stop'?{ok:true,reply,usage,finishReason:finish}:
     {ok:false,reason:'provider_busy',retryable:true,usage};
 }
-export async function heroCallGemini(env,item,system,contents,maxOutputTokens,timeoutMs,transport=fetch){
+export async function heroCallGemini(env,item,system,contents,maxOutputTokens,timeoutMs,transport=fetch,generationExtras={}){
   const response=await transport('https://generativelanguage.googleapis.com/v1beta/models/'+item.id+':generateContent',{
     method:'POST',headers:{'Content-Type':'application/json','x-goog-api-key':env.GEMINI_API_KEY},
     body:JSON.stringify({systemInstruction:{parts:[{text:system}]},contents,
-      generationConfig:{maxOutputTokens}}),signal:AbortSignal.timeout(timeoutMs)});
+      generationConfig:{...generationExtras,maxOutputTokens}}),signal:AbortSignal.timeout(timeoutMs)});
   let data;try{data=await response.json();}catch{data=null;}
   const usage=data?.usageMetadata||null;
   if(!response.ok)return heroHttp(response.status,usage);
