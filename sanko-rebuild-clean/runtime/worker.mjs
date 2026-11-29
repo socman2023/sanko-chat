@@ -181,7 +181,6 @@ export function createSankoHandler({personaLoader=async (env,message,history)=>e
       persona=await personaLoader(env,body.message,body.history);
       if(!persona?.approved)return response({error:'profile_not_approved'},503,origin);
       context=await contextLoader(env,day);
-      knowledge=await knowledgeLoader(env,body.message);
     }catch{return response({error:'chronicle_unavailable'},503,origin);}
     const ip=request.headers.get('CF-Connecting-IP')||'unknown';
     let accepted;
@@ -190,6 +189,10 @@ export function createSankoHandler({personaLoader=async (env,message,history)=>e
     catch {return response({error:'quota_backend_unavailable'},503,origin);}
     if(!accepted.ok)return response({error:'quota_exhausted',
       quota:env.STAGING_MODE==='true'?STAGING_QUOTAS:QUOTAS},429,origin);
+    // Admission must precede Workers AI embedding; rejected requests cannot
+    // spend vector/embedding allowance.
+    try{knowledge=await knowledgeLoader(env,body.message);}
+    catch{knowledge={status:'unavailable',hits:[],vectorStatus:'unavailable',vectorHits:0};}
     const verified=await vkVerifier(body.vkLaunch,{appId:env.VK_APP_ID,
       appSecret:env.VK_APP_SECRET,now:now()});
     const result=await answerAsSanko({model:modelFactory(env),persona,context,knowledge,
