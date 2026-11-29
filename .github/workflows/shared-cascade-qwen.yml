@@ -1,0 +1,38 @@
+name: Verify shared cascade and Qwen retrieval
+on:
+  push:
+    branches: [fix/shared-model-cascade-qwen-20261129]
+    paths: ['sanko-rebuild-clean/**','.github/workflows/shared-cascade-qwen.yml','wrangler.toml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Run conversation, failover and scoped Qwen tests
+        run: |
+          npm --prefix sanko-rebuild-clean test
+          node --test sanko-rebuild-clean/engine/tests/provider-cascade-hybrid.test.mjs
+      - name: Compile real production entry without deployment
+        run: |
+          npm install --prefix sanko-rebuild-clean --no-save --no-package-lock wrangler@4
+          npx --yes --prefix sanko-rebuild-clean wrangler deploy --config wrangler.toml --dry-run --outdir /tmp/heroes-bundle
+      - name: Read current public Worker versions without generating messages
+        run: |
+          node --input-type=module <<'NODE'
+          for(const [name,url] of [
+            ['oleshka','https://oleshka-chat-api.boysinger2008.workers.dev/'],
+            ['sanko','https://sanko-chat-api.boysinger2008.workers.dev/health']]){
+            try{
+              const response=await fetch(url,{signal:AbortSignal.timeout(12000)});
+              const data=await response.json();
+              console.log('publicWorker',JSON.stringify({name,status:response.status,version:data.version||data.engine||null,modelCascade:data.modelCascade||null,vectorSearchConfigured:data.vectorSearchConfigured??null}));
+            }catch(e){console.log('publicWorker unavailable',name,e.name);}
+          }
+          NODE
