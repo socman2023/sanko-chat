@@ -1,0 +1,28 @@
+name: Live verify Oleshka 3.9.5 and compare Sanko
+on:
+  push:
+    branches: [audit/sanko-clean-live-smoke-20261107]
+    paths: [.github/workflows/verify-oleshka-395.yml]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Read public status and send one ordinary chat message
+        run: |
+          node --input-type=module <<'NODE'
+          const o='https://oleshka-chat-api.boysinger2008.workers.dev';
+          const s='https://sanko-chat-api.boysinger2008.workers.dev';
+          for(const [name,url] of [['oleshka',o+'/'],['sanko',s+'/health']]){
+            const r=await fetch(url,{signal:AbortSignal.timeout(10000)});
+            const d=await r.json();
+            console.log('status',JSON.stringify({name,http:r.status,version:d.version||d.engine,configured:d.configured,modelCascade:d.modelCascade,vectorSearchConfigured:d.vectorSearchConfigured,latestDay:d.diarySync?.latestPostDay}));
+            if(name==='oleshka'&&d.version!=='3.9.5')throw Error('wrong_version');
+          }
+          const r=await fetch(o+'/api/chat',{method:'POST',headers:{Origin:'https://socman2023.github.io','Content-Type':'application/json'},body:JSON.stringify({message:'Здрав будь, Олешка! Как поживаешь?',conversationId:crypto.randomUUID(),history:[]}),signal:AbortSignal.timeout(75000)});
+          const d=await r.json();
+          console.log('chat',JSON.stringify({http:r.status,model:d.model,reply:d.reply,error:d.error||null,fallbackUsed:d.fallbackUsed,currentContext:d.currentContext}));
+          if(!r.ok||!d.reply||!d.model)throw Error('chat_failed');
+          NODE
