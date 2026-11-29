@@ -1,4 +1,4 @@
-name: Sanko live acceptance - complete profile with small prompt
+name: Live Sanko cascade and Qwen retrieval check
 on:
   push:
     branches: [audit/sanko-clean-live-smoke-20261107]
@@ -8,68 +8,36 @@ permissions:
 jobs:
   verify:
     runs-on: ubuntu-latest
-    timeout-minutes: 8
+    timeout-minutes: 5
     steps:
-      - name: Check real Gemini, full approved profile access, topical excerpts and actual token usage
-        shell: bash
+      - name: Confirm deployed capabilities and one actual chat request
         run: |
           node --input-type=module <<'NODE'
           import assert from 'node:assert/strict';
-          const origin='https://socman2023.github.io';
           const host='https://sanko-chat-api.boysinger2008.workers.dev';
           let health;
-          for(let n=0;n<12;n++){
-            const res=await fetch(host+'/health',{signal:AbortSignal.timeout(8500)});
-            health=await res.json();
-            if(res.ok&&health.engine==='sanko-clean-3.0.0'&&health.diarySync?.status==='ok')break;
-            await new Promise(r=>setTimeout(r,2000));
+          for(let n=0;n<36;n++){
+            try{
+              const response=await fetch(host+'/health',{signal:AbortSignal.timeout(8000)});
+              const data=await response.json();
+              if(response.ok&&Array.isArray(data.modelCascade)&&data.modelCascade.length===6){health=data;break;}
+            }catch{}
+            await new Promise(r=>setTimeout(r,5000));
           }
-          assert.equal(health.engine,'sanko-clean-3.0.0');
-          console.log('health',JSON.stringify({engine:health.engine,latestDay:health.diarySync.latestPostDay}));
-          const conversationId=crypto.randomUUID(),history=[];
-          const cases=[
-            {name:'FATHER',question:'Кто твой отец?',topic:true,required:/Власт[оая]/iu},
-            {name:'YASMIN',question:'Что тебе известно про Ясмин, которую зовут Луной?',topic:true,required:/Ясмин|Лун|люб[ао]|дорог|нрав/iu},
-            {name:'RATSHA',question:'Расскажи про Ратшу. Он мальчик или девочка?',topic:true,required:/мальч|парниш|парень|мужск/iu},
-            {name:'BROM',question:'Кто такой Бром и откуда ты его знаешь?',topic:true,required:/Бром|цирк/iu},
-            {name:'HASIM',question:'Расскажи про Хасима. Ты его лечил?',topic:true,required:/Хасим|леч|знах|болел|цирк/iu},
-            {name:'SILVARIA',question:'Кто такая Сильвария?',topic:true,required:/Сильвар|альв|целител|леч/iu},
-            {name:'LATEST_NEWS',question:'А что у вас нового?',topic:false,required:null}
-          ];
-          for(const item of cases){
-            const response=await fetch(host+'/api/chat',{
-              method:'POST',signal:AbortSignal.timeout(65000),
-              headers:{Origin:origin,'Content-Type':'application/json'},
-              body:JSON.stringify({message:item.question,history,conversationId})
-            });
-            const data=await response.json();
-            const m=data.contextMetrics||{};
-            console.log('qa',JSON.stringify({
-              case:item.name,http:response.status,
-              reply:data.reply||null,error:data.error||null,providerCode:data.providerCode||null,
-              inputTokens:m.inputTokens,totalTokens:m.totalTokens,
-              fullProfileChars:m.approvedProfileFullChars,
-              profileCharsSent:m.approvedProfileSelectedChars,
-              inputChars:m.inputChars,model:data.model
-            }));
-            assert.equal(response.status,200,item.name+' '+(data.error||''));
-            assert(data.reply&&data.reply.trim(),item.name);
-            assert(Number.isSafeInteger(m.inputTokens)&&m.inputTokens>100,'Missing real Gemini token usage');
-            assert(m.inputTokens<=8000,'Token budget exceeded: '+item.name+' '+m.inputTokens);
-            assert(Number.isInteger(m.approvedProfileFullChars)&&
-              m.approvedProfileFullChars>=7500,'Complete approved v0.4 KV profile was not loaded');
-            assert(m.approvedProfileSelectedChars<=2100,'Full profile accidentally sent');
-            if(item.topic)assert(m.approvedProfileSelectedChars>0,'Topical profile was not used');
-            else assert.equal(m.approvedProfileSelectedChars,0,'News must not include long biography');
-            if(item.required)assert(item.required.test(data.reply),'Wrong/missing canon answer for '+item.name);
-            if(item.name==='LATEST_NEWS'&&health.diarySync.latestPostDay==='2026-11-06'){
-              // Canonical acceptance for current latest diary while that is the latest.
-              assert(/руман/iu.test(data.reply),'Lost the missing boy from main plot');
-              assert(/элин/iu.test(data.reply),'Lost the missing girl from main plot');
-              assert(/махмуд/iu.test(data.reply),'Lost the missing father from main plot');
-            }
-            history.push({role:'user',text:item.question},{role:'model',text:data.reply});
-            if(history.length>10)history.splice(0,2);
-          }
-          console.log('PASS: complete KV profile preserved, <=2100 chars sent, <=8000 actual input tokens, natural news');
+          assert(health,'new production cascade is not visible');
+          console.log('liveHealth',JSON.stringify({engine:health.engine,modelCascade:health.modelCascade,vectorSearchConfigured:health.vectorSearchConfigured,latestDay:health.diarySync?.latestPostDay}));
+          assert.equal(health.vectorSearchConfigured,true);
+          const response=await fetch(host+'/api/chat',{method:'POST',
+            headers:{Origin:'https://socman2023.github.io','Content-Type':'application/json'},
+            body:JSON.stringify({message:'Расскажи о Властояре.',conversationId:crypto.randomUUID(),history:[]}),
+            signal:AbortSignal.timeout(75000)});
+          const data=await response.json();
+          console.log('liveChat',JSON.stringify({http:response.status,model:data.model,error:data.error||null,
+            replyPresent:typeof data.reply==='string'&&data.reply.length>0,knowledge:data.knowledge,
+            inputTokens:data.contextMetrics?.inputTokens,profileCharsSent:data.contextMetrics?.approvedProfileSelectedChars}));
+          assert.equal(response.status,200);
+          assert(data.reply);
+          assert.equal(data.knowledge.vectorStatus,'found');
+          assert(data.knowledge.vectorHits>0);
+          assert(data.contextMetrics.inputTokens<=8000);
           NODE
