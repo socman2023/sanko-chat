@@ -1,0 +1,37 @@
+name: Live verify Oleshka 3.9.6 native reserves
+on:
+  push:
+    branches: [audit/sanko-clean-live-smoke-20261107]
+    paths: [.github/workflows/verify-oleshka-396.yml]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Confirm live matching model cascades and ordinary Oleshka response
+        run: |
+          node --input-type=module <<'NODE'
+          import assert from 'node:assert/strict';
+          const o='https://oleshka-chat-api.boysinger2008.workers.dev';
+          const s='https://sanko-chat-api.boysinger2008.workers.dev';
+          const expected=['gemini-3.5-flash-lite','gemini-3.1-flash-lite','gemini-3.6-flash','gemini-3.8-flash','@cf/zai-org/glm-4.7-flash','@cf/qwen/qwen3.8-27b'];
+          for(const [name,url] of [['oleshka',o+'/'],['sanko',s+'/health']]){
+            const r=await fetch(url,{signal:AbortSignal.timeout(10000)});
+            const d=await r.json();
+            console.log('liveStatus',JSON.stringify({name,http:r.status,version:d.version||d.engine,modelCascade:d.modelCascade,vectorSearchConfigured:d.vectorSearchConfigured,latestDay:d.diarySync?.latestPostDay}));
+            assert(r.ok,name);
+            if(name==='oleshka')assert.equal(d.version,'3.9.6');
+            assert.deepEqual(d.modelCascade?.map(x=>x.model),expected,name);
+            assert(d.modelCascade.every(x=>x.configured),name+' missing binding');
+            assert.deepEqual(d.modelCascade.map(x=>x.provider),['gemini','gemini','gemini','gemini','cloudflare','cloudflare']);
+          }
+          const r=await fetch(o+'/api/chat',{method:'POST',
+            headers:{Origin:'https://socman2023.github.io','Content-Type':'application/json'},
+            body:JSON.stringify({message:'Здрав будь, Олешка! Что у вас нового?',conversationId:crypto.randomUUID(),history:[]}),
+            signal:AbortSignal.timeout(75000)});
+          const d=await r.json();
+          console.log('liveChat',JSON.stringify({http:r.status,model:d.model,reply:d.reply,error:d.error||null,fallbackUsed:d.fallbackUsed,currentContext:d.currentContext}));
+          assert(r.ok&&d.reply&&expected.includes(d.model),'chat failed');
+          NODE
