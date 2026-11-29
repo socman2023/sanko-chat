@@ -1,0 +1,33 @@
+name: Live verify native Cloudflare reserves
+on:
+  push:
+    branches: [audit/sanko-clean-live-smoke-20261107]
+    paths: [.github/workflows/verify-native-reserves.yml]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Confirm six configured models and normal chat
+        run: |
+          node --input-type=module <<'NODE'
+          import assert from 'node:assert/strict';
+          const host='https://sanko-chat-api.boysinger2008.workers.dev';
+          const expected=['gemini-3.5-flash-lite','gemini-3.1-flash-lite','gemini-3.6-flash','gemini-3.8-flash','@cf/zai-org/glm-4.7-flash','@cf/qwen/qwen3.8-27b'];
+          const res=await fetch(host+'/health',{signal:AbortSignal.timeout(10000)});
+          const data=await res.json();
+          console.log('liveHealth',JSON.stringify({http:res.status,modelCascade:data.modelCascade,vectorSearchConfigured:data.vectorSearchConfigured,latestDay:data.diarySync?.latestPostDay}));
+          assert(res.ok);
+          assert.deepEqual(data.modelCascade.map(x=>x.model),expected);
+          assert(data.modelCascade.every(x=>x.configured));
+          assert.equal(data.vectorSearchConfigured,true);
+          const r=await fetch(host+'/api/chat',{method:'POST',
+            headers:{Origin:'https://socman2023.github.io','Content-Type':'application/json'},
+            body:JSON.stringify({message:'Расскажи о Властояре.',conversationId:crypto.randomUUID(),history:[]}),
+            signal:AbortSignal.timeout(75000)});
+          const d=await r.json();
+          console.log('liveChat',JSON.stringify({http:r.status,model:d.model,replyPresent:!!d.reply,error:d.error||null,inputTokens:d.contextMetrics?.inputTokens,knowledge:d.knowledge}));
+          assert(r.ok&&d.reply&&expected.includes(d.model));
+          NODE
