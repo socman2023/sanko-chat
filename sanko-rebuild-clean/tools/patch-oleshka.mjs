@@ -18,8 +18,8 @@ export function patchOleshka(source,cascade){
   if(source.includes('heroRunCascade')||source.includes('heroesCallChatCascade'))
     throw Error('Cascade is already installed. No changes written.');
   if(source.split(ANCHOR).length!==2)throw Error('Chat model call is missing or ambiguous.');
-  if(!cascade.includes('export async function heroRunCascade')||!cascade.includes('qwen/qwen3.8-27b')||
-      !cascade.includes('baidu/ernie-5.5-flash-preview:free'))
+  if(!cascade.includes('export async function heroRunCascade')||!cascade.includes('@cf/qwen/qwen3.8-27b')||
+      !cascade.includes('@cf/zai-org/glm-4.7-flash'))
     throw Error('Shared cascade file missing or incompatible.');
   // The actual chat call is replaced, NOT the function used by diary extraction.
   // Leave ALL other original code intact, including v3.9.4 faith normalization.
