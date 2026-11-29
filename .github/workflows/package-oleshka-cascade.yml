@@ -1,0 +1,45 @@
+name: Package Oleshka chat-only model cascade patch
+on:
+  push:
+    branches: [audit/sanko-clean-live-smoke-20261107]
+    paths: [.github/workflows/package-oleshka-cascade.yml]
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 81fb0b114256943728ec777075e5f85205698560
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Test patch and prepare portable package
+        run: |
+          node --test sanko-rebuild-clean/engine/tests/oleshka-cascade-patch.test.mjs
+          mkdir -p patch/engine patch/tools
+          cp sanko-rebuild-clean/engine/provider-cascade.mjs patch/engine/
+          cp sanko-rebuild-clean/tools/patch-oleshka.mjs patch/tools/
+          cat > patch/README.txt <<'EOF'
+          Обновление модельного каскада Олешки, 29 ноября 2026.
+          Требования: Node.js 22 или новее, полный исходный JS действующего Worker 3.9.4.
+          НЕ используйте старый Worker 3.9.3 и НЕ публикуйте приватный исходник в GitHub.
+          Сохраните текущий код Cloudflare Worker в current-worker.js, сделайте резервную копию.
+          Из распакованной папки:
+          node tools/patch-oleshka.mjs current-worker.js patched-worker.js
+          Скрипт проверяет версию, якорь вызова и синтаксис результата, пишет новый файл,
+          исходник не меняет. Он меняет только вызов модели для чата и добавляет общий каскад.
+          Дневник, профиль, RAG, VK, Cron и прочие функции оставляет в исходном коде.
+          Сверьте результат и установите patched-worker.js в Cloudflare Edit code -> Deploy.
+          Для Groq: GROQ_API_KEY (Secret), GROQ_FREE_TIER=true только для подтвержденного Free аккаунта.
+          Для OpenRouter: OPENROUTER_API_KEY (Secret). Маршрут строго :free и нулевая цена.
+          Не заменяйте существующие секреты, bindings и настройки.
+          EOF
+          (cd patch && sha256sum engine/provider-cascade.mjs tools/patch-oleshka.mjs README.txt > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: oleshka-chat-model-cascade-patch-20261129
+          path: patch/
+          retention-days: 30
