@@ -4,8 +4,8 @@ export const HERO_MODELS=Object.freeze([
   {provider:'gemini',id:'gemini-3.1-flash-lite',timeoutMs:8000},
   {provider:'gemini',id:'gemini-3.6-flash',timeoutMs:7000},
   {provider:'gemini',id:'gemini-3.8-flash',timeoutMs:7000},
-  {provider:'groq',id:'qwen/qwen3.8-27b',timeoutMs:8000},
-  {provider:'openrouter',id:'baidu/ernie-5.5-flash-preview:free',timeoutMs:8000}
+  {provider:'cloudflare',id:'@cf/zai-org/glm-4.7-flash',timeoutMs:8000},
+  {provider:'cloudflare',id:'@cf/qwen/qwen3.8-27b',timeoutMs:8000}
 ].map(Object.freeze));
 const HERO_RETRY_HTTP=new Set([404,408,429,500,502,503,504]);
 const HERO_BLOCK_REASONS=new Set(['SAFETY','PROHIBITED_CONTENT','RECITATION','SPII','BLOCKLIST','MODEL_ARMOR','IMAGE_SAFETY','content_filter','safety']);
@@ -14,8 +14,7 @@ const heroHasKey=x=>typeof x==='string'&&x.trim().length>0;
 export function heroProviderStatus(env){
   return HERO_MODELS.map(m=>({model:m.id,provider:m.provider,configured:
     m.provider==='gemini'?heroHasKey(env.GEMINI_API_KEY):
-    m.provider==='groq'?heroHasKey(env.GROQ_API_KEY)&&env.GROQ_FREE_TIER==='true':
-    heroHasKey(env.OPENROUTER_API_KEY)}));
+    m.provider==='cloudflare'&&typeof env.AI?.run==='function'}));
 }
 function heroUsage(data){
   const u=data?.usage;if(!u)return null;
@@ -29,41 +28,58 @@ function heroHttp(status,usage=null){
   return {ok:false,status,usage,reason:status===429?'provider_quota':'provider_busy',
     retryable:HERO_RETRY_HTTP.has(status)||status>=500};
 }
-async function heroCallCompatible(env,item,system,contents,maxOutputTokens,timeoutMs,transport){
-  const groq=item.provider==='groq';
-  const key=groq?env.GROQ_API_KEY:env.OPENROUTER_API_KEY;
+// Native Workers AI uses the existing binding, not HTTP keys or AI Gateway.
+// Do not race a binding invocation against a local timer: it could continue
+// spending compute while a second model runs. Use native timeout/error handling
+// and reject busy requests immediately instead of waiting in a queue.
+function heroCloudflareError(error){
+  const msg=String(error?.message||'');
+  const code=Number(error?.code||error?.errors?.[0]?.code||
+    msg.match(/\b(3036|3040|3007|3008|3042|5007|5028|5035)\b/u)?.[1]||0);
+  const status=Number(error?.status||error?.statusCode||0);
+  if(code===3036||/daily free allocation|daily.*neurons|account limited/iu.test(msg))
+    return {ok:false,reason:'provider_quota',retryable:false,status:429,accountQuota:true};
+  if(code===5035||status===402)return {ok:false,reason:'paid_route_forbidden',retryable:false,status:403};
+  if(/safety|content.?filter|prohibited.content|moderation/iu.test(msg))
+    return {ok:false,reason:'blocked',retryable:false};
+  if([3042,5007,5028].includes(code))return heroHttp(404);
+  if(code===3040)return heroHttp(429);
+  if([3007,3008].includes(code)||error?.name==='TimeoutError'||error?.name==='AbortError')
+    return {ok:false,reason:'timeout',retryable:true,status:408};
+  if(status>=400)return heroHttp(status);
+  // An unclassified exception is not evidence that bypassing a restriction
+  // is safe. Treat it as a provider failure without another paid attempt.
+  return {ok:false,reason:'provider_busy',retryable:false};
+}
+async function heroCallCloudflare(env,item,system,contents,maxOutputTokens){
   const body={
-    model:item.id,stream:false,max_completion_tokens:Math.min(maxOutputTokens,1024),
     messages:[{role:'system',content:system},...contents.map(c=>({
       role:c.role==='model'?'assistant':'user',
       content:(c.parts||[]).filter(p=>typeof p.text==='string').map(p=>p.text).join('\n')
-    }))]
+    }))],
+    stream:false,max_completion_tokens:Math.min(maxOutputTokens,1024),
+    chat_template_kwargs:{enable_thinking:false}
   };
-  if(groq)body.reasoning_effort='none';
-  else{
-    // Do not allow arbitrary paid models, provider fallback or nonzero pricing.
-    if(!item.id.endsWith(':free'))return {ok:false,reason:'paid_route_forbidden',retryable:false};
-    delete body.max_completion_tokens;body.max_tokens=Math.min(maxOutputTokens,1024);
-    body.provider={max_price:{prompt:0,completion:0},allow_fallbacks:false};
-    body.reasoning={enabled:false};
-  }
-  const url=groq?'https://api.groq.com/openai/v1/chat/completions':
-    'https://openrouter.ai/api/v1/chat/completions';
-  const response=await transport(url,{method:'POST',
-    headers:{'Content-Type':'application/json',Authorization:'Bearer '+key},
-    body:JSON.stringify(body),signal:AbortSignal.timeout(timeoutMs)});
-  let data;try{data=await response.json();}catch{data=null;}
-  const usage=heroUsage(data);
-  if(!response.ok)return heroHttp(response.status,usage);
-  // Some OpenRouter failures arrive in a nominal 200 response.
-  if(data?.error){const code=Number(data.error.code);return Number.isInteger(code)&&code>=400?
-    heroHttp(code,usage):{ok:false,reason:'provider_busy',retryable:true,usage};}
-  const choice=data?.choices?.[0],finish=String(choice?.finish_reason||'');
+  let data;
+  try{data=await env.AI.run(item.id,body,{rejectIfBusy:true});}
+  catch(e){return heroCloudflareError(e);}
+  if(data?.success===false||data?.error||data?.errors?.length)
+    return heroCloudflareError(data.error||data.errors?.[0]||data);
+  const result=data?.result||data;
+  const usage=heroUsage(result);
+  const choice=result?.choices?.[0],finish=String(choice?.finish_reason||result?.finish_reason||'');
   if(HERO_BLOCK_REASONS.has(finish)||choice?.message?.refusal)
     return {ok:false,reason:'blocked',retryable:false,usage};
-  if(finish==='length')return {ok:false,reason:'truncated_by_model',retryable:true,usage};
-  const reply=typeof choice?.message?.content==='string'?choice.message.content.trim():'';
-  return reply&&finish==='stop'?{ok:true,reply,usage,finishReason:finish}:
+  if(finish==='length'||finish==='MAX_TOKENS')
+    return {ok:false,reason:'truncated_by_model',retryable:true,usage};
+  const text=choice?.message?.content??result?.response;
+  const reply=typeof text==='string'?text.trim():'';
+  // Modern documented models return choices with a stop reason. Native
+  // response-only payloads are also supported, without exposing reasoning.
+  const complete=finish==='stop'||finish==='STOP'||(!choice&&!finish);
+  if(/<think>|<\/think>/iu.test(reply))
+    return {ok:false,reason:'model_response_unusable',retryable:true,usage};
+  return reply&&complete?{ok:true,reply,usage,finishReason:finish||'STOP'}:
     {ok:false,reason:'provider_busy',retryable:true,usage};
 }
 export async function heroCallGemini(env,item,system,contents,maxOutputTokens,timeoutMs,transport=fetch,generationExtras={}){
@@ -91,21 +107,23 @@ export async function heroRunCascade(env,system,contents,{maxOutputTokens=768,
     const providerReady=configured.some(c=>c.model===item.id&&c.configured);
     if(!providerReady)continue;
     const tag=item.provider+'/'+item.id;
-    if((cooldown.get(tag)||0)>clock())continue;
+    if((cooldown.get(tag)||0)>clock()||
+      (item.provider==='cloudflare'&&(cooldown.get('cloudflare/account')||0)>clock()))continue;
     const remaining=totalTimeoutMs-(clock()-start);
     if(remaining<1000)break;
     const timeoutMs=Math.min(item.timeoutMs,remaining);
     let r;
     try{r=await (item.provider==='gemini'?
       invokeGemini(env,item,system,contents,maxOutputTokens,timeoutMs,transport):
-      heroCallCompatible(env,item,system,contents,maxOutputTokens,timeoutMs,transport));}
+      heroCallCloudflare(env,item,system,contents,maxOutputTokens));}
     catch(e){r={ok:false,reason:e?.name==='TimeoutError'||e?.name==='AbortError'?'timeout':'network_error',retryable:true};}
-    const model=item.provider==='gemini'?item.id:tag;
+    const model=item.id;
     attempts.push({model,provider:item.provider,result:r.ok?'answered':r.reason,
       usage:r.usage||null});
     if(r.ok)return {...r,model,provider:item.provider,
       fallbackUsed:item.id!==HERO_MODELS[0].id,attempts};
     last=r;
+    if(r.accountQuota)cooldown.set('cloudflare/account',Math.floor(clock()/86400000)*86400000+86400000);
     // Only transient failures are eligible for another model. Never bypass blocks.
     if(!r.retryable)break;
     if(r.status===429||r.status===404||r.status>=500||r.reason==='timeout'||r.reason==='network_error')
