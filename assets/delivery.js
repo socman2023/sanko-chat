@@ -13,17 +13,30 @@
     return !!p&&keyPattern.test(p.deliveryKey||'')&&uuidPattern.test(p.conversationId||'')&&p.conversationId===conversationId&&
       typeof p.question==='string'&&p.question.length>0&&p.question.length<=4000&&Number.isFinite(p.createdAt);
   }
+  // Local network diagnostics only: never store message, reply, capability or VK identity.
+  const diagnosticKey='heroes-network-diagnostics-v1';
+  function recordDiagnostic(url,result,started,httpStatus){
+    try{
+      const u=new URL(url),entries=JSON.parse(localStorage.getItem(diagnosticKey)||'[]');
+      const list=Array.isArray(entries)?entries:[];
+      list.push({at:new Date(started).toISOString(),host:u.hostname,path:u.pathname,elapsedMs:Date.now()-started,result:result.issue||'http',httpStatus:httpStatus??result.status??null,serverCode:typeof result.data?.error==='string'&&/^[a-z0-9_]{1,80}$/i.test(result.data.error)?result.data.error:null,delivery:['complete','pending','unknown','not_found'].includes(result.data?.delivery)?result.data.delivery:null});
+      localStorage.setItem(diagnosticKey,JSON.stringify(list.slice(-100)));
+    }catch{}
+    return result;
+  }
   async function request(url,body,ms,signal,simple=false){
-    if(signal?.aborted)return {issue:'cancelled'};
+    const started=Date.now();
+    const done=(value,status)=>recordDiagnostic(url,value,started,status);
+    if(signal?.aborted)return done({issue:'cancelled'});
     const c=new AbortController(),t=setTimeout(()=>c.abort(),ms);
     const cancel=()=>c.abort();signal?.addEventListener('abort',cancel,{once:true});
     try{
       const r=await fetch(url,{method:'POST',headers:{'Content-Type':simple?'text/plain;charset=UTF-8':'application/json'},
         body:JSON.stringify(body),signal:c.signal,cache:'no-store'});
-      let data;try{data=await r.json();}catch(e){return {issue:c.signal.aborted?'timeout':'invalid_response'};}
-      if(!data||typeof data!=='object')return {issue:'invalid_response'};
-      return {status:r.status,ok:r.ok,data};
-    }catch(e){return {issue:c.signal.aborted||e?.name==='AbortError'?'timeout':'network'};}
+      let data;try{data=await r.json();}catch(e){return done({issue:signal?.aborted?'cancelled':c.signal.aborted?'timeout':'invalid_response'},r.status);}
+      if(!data||typeof data!=='object')return done({issue:'invalid_response'},r.status);
+      return done({status:r.status,ok:r.ok,data});
+    }catch(e){return done({issue:signal?.aborted?'cancelled':c.signal.aborted||e?.name==='AbortError'?'timeout':'network'});}
     finally{clearTimeout(t);signal?.removeEventListener('abort',cancel);}
   }
   function terminal(r){
