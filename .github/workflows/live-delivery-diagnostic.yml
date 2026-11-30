@@ -8,47 +8,52 @@ permissions:
 jobs:
   verify:
     runs-on: ubuntu-latest
-    timeout-minutes: 8
+    timeout-minutes: 10
     steps:
-      - name: Probe both public Workers
-        env:
-          PYTHONUNBUFFERED: '1'
+      - name: Install browser test runner
         run: |
-          python3 - <<'PY'
-          import urllib.request, urllib.error, json, uuid, secrets, time
-          def call(base,route,body):
-              req=urllib.request.Request(base+route,data=json.dumps(body).encode(),headers={'Content-Type':'application/json','Origin':'https://socman2023.github.io'},method='POST')
-              try:
-                  with urllib.request.urlopen(req,timeout=120) as r: code=r.status; raw=r.read()
-              except urllib.error.HTTPError as e:
-                  code=e.code; raw=e.read()
-                  if code==403: print('HTTP 403 details',dict((k,v) for k,v in e.headers.items() if k.lower() in ('server','content-type','cf-ray','cf-mitigated','location')),repr(raw[:1200]))
-              try: return code,json.loads(raw)
-              except Exception: return code,{'non_json':True}
-          failed=False
-          for hero in ('oleshka','sanko'):
-              try:
-                  base=f'https://{hero}-chat-api.boysinger2008.workers.dev/api/chat'
-                  cred={'conversationId':str(uuid.uuid4()),'deliveryKey':secrets.token_hex(32)}
-                  code,pre=call(base,'/result',cred)
-                  print(hero,'before',code,pre.get('delivery'),pre.get('error'))
-                  if code!=404 or pre.get('delivery')!='not_found':
-                      failed=True; continue
-                  question='Привет! Как тебя зовут и кто твой ближайший друг? Ответь коротко.'
-                  body={**cred,'message':question,'history':[],'focusDate':'','openingGreeting':'','greetingId':0,'vkLaunch':''}
-                  code,result=call(base,'/submit',body)
-                  print(hero,'submit',code,result.get('delivery'),result.get('error'),result.get('model'),repr(result.get('reply','')))
-                  for _ in range(8):
-                      if code!=202: break
-                      time.sleep(3); code,result=call(base,'/result',cred)
-                  c2,r2=call(base,'/result',cred)
-                  c3,r3=call(base,'/submit',body)
-                  c4,r4=call(base,'/ack',cred)
-                  c5,r5=call(base,'/result',cred)
-                  same=bool(result.get('reply')) and all(r.get('reply')==result.get('reply') for r in (r2,r3,r5))
-                  print(hero,'result',c2,'replay',c3,'ack',c4,'after_ack',c5,'identical',same)
-                  failed |= not (code==c2==c3==c5==200 and c4==200 and same)
-              except Exception as e:
-                  print(hero,type(e).__name__,str(e)); failed=True
-          if failed: raise SystemExit(1)
-          PY
+          npm install --no-audit --no-fund playwright
+          npx playwright install chromium
+      - name: Verify via actual browser
+        run: |
+          node --input-type=module <<'JS'
+          import {chromium} from 'playwright';
+          import {randomUUID,randomBytes} from 'node:crypto';
+          const browser=await chromium.launch({headless:true});
+          let failed=false;
+          for(const hero of ['oleshka','sanko']){
+            const context=await browser.newContext();
+            const page=await context.newPage();
+            try{
+              const response=await page.goto('https://socman2023.github.io/'+hero+'-chat/',{waitUntil:'domcontentloaded',timeout:30000});
+              console.log(hero,'page',response?.status());
+              const base='https://'+hero+'-chat-api.boysinger2008.workers.dev/api/chat';
+              const creds={conversationId:randomUUID(),deliveryKey:randomBytes(32).toString('hex')};
+              const body={...creds,message:'Привет! Как тебя зовут и кто твой ближайший друг? Ответь коротко.',history:[],focusDate:'',openingGreeting:'',greetingId:0,vkLaunch:''};
+              const call=async(route,body)=>page.evaluate(async ({url,body})=>{
+                try{
+                  const r=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal:AbortSignal.timeout(105000)});
+                  const raw=await r.text();let data;try{data=JSON.parse(raw)}catch{data={nonJson:raw.slice(0,200)}}
+                  return {status:r.status,data};
+                }catch(e){return {status:0,data:{error:String(e)}}}
+              },{url:base+route,body});
+              const pre=await call('/result',creds);
+              console.log(hero,'before',JSON.stringify(pre));
+              if(pre.status!==404||pre.data.delivery!=='not_found'){failed=true;continue;}
+              let r=await call('/submit',body);
+              for(let i=0;i<8&&r.status===202;i++){await new Promise(r=>setTimeout(r,3000));r=await call('/result',creds)}
+              console.log(hero,'submit',r.status,r.data.delivery,r.data.error,r.data.model,JSON.stringify(r.data.reply));
+              if(r.status!==200||!r.data.reply){failed=true;continue}
+              const recover=await call('/result',creds);
+              const replay=await call('/submit',body);
+              const ack=await call('/ack',creds);
+              const after=await call('/result',creds);
+              const identical=[recover,replay,after].every(x=>x.status===200&&x.data.reply===r.data.reply);
+              console.log(hero,'recover',recover.status,'replay',replay.status,'ack',ack.status,JSON.stringify(ack.data),'after',after.status,'identical',identical);
+              if(!identical||!([200,204].includes(ack.status)))failed=true;
+            }catch(e){console.log(hero,String(e));failed=true}
+            finally{await context.close()}
+          }
+          await browser.close();
+          if(failed)process.exitCode=1;
+          JS
