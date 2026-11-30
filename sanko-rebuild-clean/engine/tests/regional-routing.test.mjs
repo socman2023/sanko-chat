@@ -12,7 +12,7 @@ test('RU only uses independent Workers AI route; country is trusted edge metadat
 test('Qwen is the only RU model; no Gemini key required',async()=>{
  const calls=[];const env={AI:{run:async id=>{calls.push(id);return {choices:[{finish_reason:'stop',message:{content:'Привет!'}}]}}}};
  const r=await heroRunCascade(env,'test',[],{models:heroModelsForCountry('RU'),cooldown:new Map(),invokeGemini:()=>assert.fail('Gemini in RU')});
- assert.equal(r.model,qwen);assert.deepEqual(calls,[glm,qwen]);assert.equal(r.fallbackUsed,false);
+ assert.equal(r.model,qwen);assert.deepEqual(calls,[qwen]);assert.equal(r.fallbackUsed,false);
 });
 test('Explicit regional Gemini error skips same-provider models; safety rejection does not switch',async()=>{
  let n=0;
