@@ -7,6 +7,14 @@ export const HERO_MODELS=Object.freeze([
   {provider:'cloudflare',id:'@cf/zai-org/glm-4.7-flash',timeoutMs:8000},
   {provider:'cloudflare',id:'@cf/qwen/qwen3.8-27b',timeoutMs:8000}
 ].map(Object.freeze));
+// Country is determined by the trusted Cloudflare edge, never by client JSON.
+export function heroCountry(request){const c=String(request.cf?.country||"").toUpperCase();return /^[A-Z]{2}$/.test(c)?c:"XX";}
+export function heroModelsForCountry(country,env={}){
+  const ai=HERO_MODELS.filter(m=>m.provider==="cloudflare");
+  if(country==="RU")return ai;
+  if(env.CHAT_MODEL_ROUTE==="workers-ai-first")return [...ai,...HERO_MODELS.filter(m=>m.provider==="gemini")];
+  return HERO_MODELS;
+}
 const HERO_RETRY_HTTP=new Set([404,408,429,500,502,503,504]);
 const HERO_BLOCK_REASONS=new Set(['SAFETY','PROHIBITED_CONTENT','RECITATION','SPII','BLOCKLIST','MODEL_ARMOR','IMAGE_SAFETY','content_filter','safety']);
 const heroCooldown=new Map();
@@ -89,7 +97,12 @@ export async function heroCallGemini(env,item,system,contents,maxOutputTokens,ti
       generationConfig:{...generationExtras,maxOutputTokens}}),signal:AbortSignal.timeout(timeoutMs)});
   let data;try{data=await response.json();}catch{data=null;}
   const usage=data?.usageMetadata||null;
-  if(!response.ok)return heroHttp(response.status,usage);
+  if(!response.ok){
+    const msg=String(data?.error?.message||"");
+    if([400,403].includes(response.status)&&/location|region|country/i.test(msg)&&/not supported|unsupported|not available|not allowed/i.test(msg))
+      return {ok:false,status:response.status,reason:"provider_region",retryable:true,providerUnavailable:true,usage};
+    return heroHttp(response.status,usage);
+  }
   const c=data?.candidates?.[0],finish=String(c?.finishReason||'');
   if(data?.promptFeedback?.blockReason&&data.promptFeedback.blockReason!=='BLOCK_REASON_UNSPECIFIED'||
     HERO_BLOCK_REASONS.has(finish))return {ok:false,reason:'blocked',retryable:false,usage};
@@ -103,7 +116,9 @@ export async function heroRunCascade(env,system,contents,{maxOutputTokens=768,
   cooldown=heroCooldown,totalTimeoutMs=56000,models=HERO_MODELS}={}){
   const start=clock(),configured=heroProviderStatus(env),attempts=[];
   let last={reason:'provider_busy',retryable:true};
+  const unavailable=new Set();
   for(const item of models){
+    if(unavailable.has(item.provider))continue;
     const providerReady=configured.some(c=>c.model===item.id&&c.configured);
     if(!providerReady)continue;
     const tag=item.provider+'/'+item.id;
@@ -119,13 +134,14 @@ export async function heroRunCascade(env,system,contents,{maxOutputTokens=768,
     catch(e){r={ok:false,reason:e?.name==='TimeoutError'||e?.name==='AbortError'?'timeout':'network_error',retryable:true};}
     const model=item.id;
     attempts.push({model,provider:item.provider,result:r.ok?'answered':r.reason,
-      usage:r.usage||null});
+      usage:r.usage||null,status:r.status||null});
     if(r.ok)return {...r,model,provider:item.provider,
-      fallbackUsed:item.id!==HERO_MODELS[0].id,attempts};
+      fallbackUsed:item.id!==models[0].id,attempts};
     last=r;
     if(r.accountQuota)cooldown.set('cloudflare/account',Math.floor(clock()/86400000)*86400000+86400000);
+    if(r.providerUnavailable)unavailable.add(item.provider);
     // Only transient failures are eligible for another model. Never bypass blocks.
-    if(!r.retryable)break;
+    if(!r.retryable&&!r.accountQuota)break;
     if(r.status===429||r.status===404||r.status>=500||r.reason==='timeout'||r.reason==='network_error')
       cooldown.set(tag,clock()+(r.status===429?60000:r.status===404?300000:15000));
   }
