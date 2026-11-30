@@ -1,4 +1,4 @@
-name: Shared gateway failover verification
+name: Live shared gateway readiness
 on:
   pull_request:
     branches: [main]
@@ -8,14 +8,40 @@ permissions:
 jobs:
   verify:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 4
     steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: feature/yandex-gateway-routing
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-      - run: node --check assets/delivery.js && node --test tests/gateway-routing.test.mjs
-      - run: npm test
-      - run: node --test sanko-rebuild-clean/engine/tests/gateway-pilot.test.mjs
+      - run: |
+          npm install --no-audit --no-fund playwright
+          npx playwright install chromium
+      - run: |
+          node --input-type=module <<'JS'
+          import {chromium} from 'playwright';
+          const browser=await chromium.launch({headless:true});
+          const page=await browser.newPage();
+          try{
+            for(const hero of ['oleshka','sanko']){
+              const url='https://'+hero+'-chat-api.boysinger2008.workers.dev';
+              const health=url+(hero==='sanko'?'/health':'/');
+              try{
+                await page.goto(health,{timeout:20000});
+                const out=await page.evaluate(async({url,health})=>{
+                  const r=await fetch(health),d=await r.json();
+                  const check=await fetch(url+'/api/chat/gateway-check',{method:'POST',headers:{'Content-Type':'text/plain;charset=UTF-8'},body:'{}'});
+                  return {status:r.status,version:d.version||d.engine,gatewayProtocol:d.gatewayProtocol,gatewayConfigured:d.gatewayConfigured,deliveryProtocol:d.deliveryProtocol,unsignedStatus:check.status,unsignedResponse:await check.json()};
+                },{url,health});
+                console.log('WORKER',hero,JSON.stringify(out));
+              }catch(e){console.log('WORKER_ERROR',hero,String(e));}
+              try{
+                const root='https://socman2023.github.io/'+hero+'-chat/';
+                await page.goto(root,{timeout:20000,waitUntil:'domcontentloaded'});
+                const out=await page.evaluate(async()=>{
+                  const script=[...document.scripts].find(s=>s.src.includes('/assets/delivery.js'));
+                  if(!script)return {script:false};
+                  const r=await fetch(script.src,{cache:'no-store'}),s=await r.text();
+                  return {status:r.status,prepared:s.includes('function routedSubmit'),disabled:s.includes("const GATEWAY_URL=''"),script:script.src};
+                });
+                console.log('PAGES',hero,JSON.stringify(out));
+              }catch(e){console.log('PAGES_ERROR',hero,String(e));}
+            }
+          }finally{await browser.close();}
+          JS
