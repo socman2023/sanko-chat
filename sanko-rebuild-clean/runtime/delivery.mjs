@@ -22,7 +22,7 @@ async function hdHash(character,conversation,key){
   return 'delivery:'+Array.from(new Uint8Array(bytes),b=>b.toString(16).padStart(2,'0')).join('');
 }
 export async function hdIdentity(character,body){
-  if(!['oleshka','sanko'].includes(character)||!HD_UUID.test(body?.conversationId||'')||!HD_KEY.test(body?.deliveryKey||''))
+  if(!['oleshka','sanko'].includes(character)||typeof body?.conversationId!=='string'||typeof body?.deliveryKey!=='string'||!HD_UUID.test(body.conversationId)||!HD_KEY.test(body.deliveryKey))
     return null;
   return {id:await hdHash(character,body.conversationId,body.deliveryKey),conversationId:body.conversationId};
 }
@@ -164,8 +164,9 @@ export async function hdRoute(request,env,ctx,{character,next,authorize}){
         const found=await hdLookup(db,identity);return hdJsonResponse(found.data,found.status===404?202:found.status,origin);
       }
       try{if(identity.claimed){await hdFinish(db,identity,result);
-        if(!result.ok){const found=await hdLookup(db,identity);if(found.status===200)return hdJsonResponse(found.data,200,origin);}
+        const found=await hdLookup(db,identity);if(found.data.delivery==='complete')return hdJsonResponse(found.data,found.status,origin);
       }}catch{console.warn('hero_delivery_persist_failed');}
+      if(!identity.claimed&&!result.ok)console.info('hero_delivery_not_admitted',JSON.stringify({character,status:result.status}));
       return result;
     })();
     // Keeps persistence alive on a disconnect within the Workers execution
