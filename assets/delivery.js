@@ -13,8 +13,10 @@
     return !!p&&keyPattern.test(p.deliveryKey||'')&&uuidPattern.test(p.conversationId||'')&&p.conversationId===conversationId&&
       typeof p.question==='string'&&p.question.length>0&&p.question.length<=4000&&Number.isFinite(p.createdAt);
   }
-  async function request(url,body,ms){
+  async function request(url,body,ms,signal){
+    if(signal?.aborted)return {issue:'cancelled'};
     const c=new AbortController(),t=setTimeout(()=>c.abort(),ms);
+    const cancel=()=>c.abort();signal?.addEventListener('abort',cancel,{once:true});
     try{
       const r=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},
         body:JSON.stringify(body),signal:c.signal,cache:'no-store'});
@@ -22,7 +24,7 @@
       if(!data||typeof data!=='object')return {issue:'invalid_response'};
       return {status:r.status,ok:r.ok,data};
     }catch(e){return {issue:c.signal.aborted||e?.name==='AbortError'?'timeout':'network'};}
-    finally{clearTimeout(t);}
+    finally{clearTimeout(t);signal?.removeEventListener('abort',cancel);}
   }
   function terminal(r){
     if(r?.ok&&r.status!==202&&typeof r.data?.reply==='string'&&r.data.reply.trim())
@@ -32,11 +34,14 @@
     return null;
   }
   const credentials=p=>({conversationId:p.conversationId,deliveryKey:p.deliveryKey,clientIssue:p.clientIssue||''});
-  async function recover(api,p,{attempts=8,wait=2500,onPhase=()=>{}}={}){
+  async function recover(api,p,{attempts=8,wait=2500,onPhase=()=>{},signal}={}){
+    if(signal?.aborted)return {state:'cancelled'};
     onPhase('recovering');
     p.notFound=false;
     for(let i=0;i<attempts;i++){
-      const r=await request(api+'/result',credentials(p),8000);
+      if(signal?.aborted)return {state:'cancelled'};
+      const r=await request(api+'/result',credentials(p),8000,signal);
+      if(signal?.aborted)return {state:'cancelled'};
       const result=terminal(r);if(result)return result;
       p.notFound=r.status===404&&r.data?.delivery==='not_found';
       if(r.issue&&!p.clientIssue)p.clientIssue=r.issue;
@@ -46,14 +51,17 @@
     }
     return {state:'pending'};
   }
-  async function submit(api,p,payload,{allowLegacy=false,onPhase=()=>{},attempts=8,wait=2500}={}){
+  async function submit(api,p,payload,{allowLegacy=false,onPhase=()=>{},attempts=8,wait=2500,signal}={}){
+    if(signal?.aborted)return {state:'cancelled'};
     p.notFound=false;onPhase('sending');
     const body={...payload,conversationId:p.conversationId,deliveryKey:p.deliveryKey};
-    let r=await request(api+'/submit',body,100000);
+    let r=await request(api+'/submit',body,100000,signal);
+    if(signal?.aborted)return {state:'cancelled'};
     // Transitional compatibility only: a confirmed unsupported route cannot
     // have called the old chat generator. Never fall back after network errors.
     if(allowLegacy&&r.status===404&&['Not found','not_found'].includes(r.data?.error)){
-      r=await request(api,payload,100000);
+      r=await request(api,payload,100000,signal);
+      if(signal?.aborted)return {state:'cancelled'};
       const legacy=terminal(r);
       if(legacy)return {...legacy,legacy:true};
       return {state:'failed',data:r.data||{error:'legacy_delivery_unknown'},legacy:true};
@@ -64,7 +72,7 @@
     if(r.data?.error&&['provider_unavailable','provider_quota','provider_busy','service_unavailable','response_blocked','response_quality_failed','chronicle_unavailable','profile_not_approved','not_configured','quota_exhausted'].includes(r.data.error))
       return {state:'failed',data:r.data};
     p.clientIssue=r.issue||'interrupted';
-    return recover(api,p,{attempts,wait,onPhase});
+    return recover(api,p,{attempts,wait,onPhase,signal});
   }
   async function ack(api,p){return request(api+'/ack',credentials(p),5000);}
   function errorText(data={}){
