@@ -1,4 +1,5 @@
 import {readTokenReport} from './token-report.mjs';
+import {hdSchema,hdAuditSchema,HD_AUDIT} from './delivery.mjs';
 /** Data-only, READ-ONLY compatibility adapter for the EXISTING admin UI.
  * The old UI remains untouched. Routes/authentication to be added separately
  * after all API shapes are accepted; NEVER expose these functions publicly.
@@ -54,16 +55,18 @@ export async function readAdminConversationList({db,now=Date.now(),query='',limi
   if(typeof query!=='string'||query.length>250||!Number.isInteger(limit)||limit<1||limit>50||
     !Number.isInteger(offset)||offset<0||offset>5000)throw TypeError('invalid_conversation_search');
   const since=cutoffMs(now),q=query.trim().slice(0,40),pattern=searchPattern(q);
-  const where=`FROM chat_turns t WHERE t.asked_at>=? AND (?='' OR EXISTS (
-    SELECT 1 FROM chat_turns s WHERE s.conversation_id=t.conversation_id
+  await hdAuditSchema(db);
+  const cte=`WITH all_turns AS (SELECT id,conversation_id,admission_id,asked_at,question,reply,model,status FROM chat_turns UNION ALL SELECT -a.rowid,a.conversation_id,a.admission_id,a.created_at,a.question,'','',CASE WHEN a.finished_at IS NULL THEN 'pending' WHEN a.http_status>=400 THEN 'error' ELSE 'transcript_missing' END FROM ${HD_AUDIT} a WHERE NOT EXISTS (SELECT 1 FROM chat_turns t WHERE t.admission_id=a.admission_id)) `;
+  const where=`FROM all_turns t WHERE t.asked_at>=? AND (?='' OR EXISTS (
+    SELECT 1 FROM all_turns s WHERE s.conversation_id=t.conversation_id
       AND s.asked_at>=? AND (s.question LIKE ? ESCAPE '\\' OR s.reply LIKE ? ESCAPE '\\')))`;
   const args=[since,q,since,pattern,pattern];
   const [n,found]=await Promise.all([
-    one(db,`SELECT COUNT(DISTINCT t.conversation_id) n ${where}`,...args),
-    rows(db,`SELECT t.conversation_id conversationId,MIN(t.asked_at) firstAt,
+    one(db,`${cte}SELECT COUNT(DISTINCT t.conversation_id) n ${where}`,...args),
+    rows(db,`${cte}SELECT t.conversation_id conversationId,MIN(t.asked_at) firstAt,
       MAX(t.asked_at) lastAt,COUNT(*) turns,
-      (SELECT SUBSTR(z.question,1,140) FROM chat_turns z
-       WHERE z.conversation_id=t.conversation_id ORDER BY z.id DESC LIMIT 1) preview
+      (SELECT SUBSTR(z.question,1,140) FROM all_turns z
+       WHERE z.conversation_id=t.conversation_id ORDER BY z.asked_at DESC,z.id DESC LIMIT 1) preview
       ${where} GROUP BY t.conversation_id ORDER BY lastAt DESC LIMIT ? OFFSET ?`,...args,limit,offset)
   ]);
   return {ok:true,total:count(n?.n),limit,offset,
@@ -76,9 +79,12 @@ export async function readAdminConversation({db,now=Date.now(),conversationId}={
   if(typeof conversationId!=='string'||!UUID.test(conversationId))
     throw TypeError('invalid_conversation_id');
   const since=cutoffMs(now);
+  await hdSchema(db);await hdAuditSchema(db);
+  const cte=`WITH all_turns AS (SELECT id,conversation_id,admission_id,asked_at,question,reply,model,status FROM chat_turns UNION ALL SELECT -a.rowid,a.conversation_id,a.admission_id,a.created_at,a.question,'','',CASE WHEN a.finished_at IS NULL THEN 'pending' WHEN a.http_status>=400 THEN 'error' ELSE 'transcript_missing' END FROM ${HD_AUDIT} a WHERE NOT EXISTS (SELECT 1 FROM chat_turns t WHERE t.admission_id=a.admission_id)) `;
   const [turns,attempts]=await Promise.all([
-    rows(db,`SELECT id,admission_id admissionId,asked_at askedAt,question,reply,model,status
-      FROM chat_turns WHERE conversation_id=? AND asked_at>=? ORDER BY id ASC LIMIT 1000`,conversationId,since),
+    rows(db,`${cte}SELECT t.id,t.admission_id admissionId,t.asked_at askedAt,t.question,t.reply,t.model,t.status,a.country,a.colo,a.route,a.http_status httpStatus,COALESCE(a.error_code,d.error_code) errorCode,a.attempts auditAttempts,d.client_issue clientIssue,d.acknowledged_at acknowledgedAt
+      FROM all_turns t LEFT JOIN ${HD_AUDIT} a ON a.admission_id=t.admission_id LEFT JOIN hero_chat_delivery_v1 d ON d.admission_id=t.admission_id
+      WHERE t.conversation_id=? AND t.asked_at>=? ORDER BY t.asked_at ASC,t.id ASC LIMIT 1000`,conversationId,since),
     rows(db,`SELECT u.admission_id admissionId,u.attempted_at attemptedAt,
       u.model,u.result,u.total_tokens totalTokens
       FROM token_usage u JOIN chat_turns t ON t.admission_id=u.admission_id
@@ -95,6 +101,7 @@ export async function readAdminConversation({db,now=Date.now(),conversationId}={
     turns:turns.map(x=>({id:count(x.id),askedAt:count(x.askedAt),
       question:String(x.question||''),reply:String(x.reply||''),
       model:String(x.model||''),status:String(x.status||''),
+      country:x.country||null,colo:x.colo||null,route:x.route||null,httpStatus:x.httpStatus??null,errorCode:x.errorCode||null,clientIssue:x.clientIssue||null,acknowledgedAt:x.acknowledgedAt??null,auditAttempts:x.auditAttempts||null,
       attempts:byAdmission.get(x.admissionId)||[]}))};
 }
 
