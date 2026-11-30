@@ -1,4 +1,4 @@
-name: Live public Yandex gateway end-to-end verification
+name: Recheck private function and public transport
 on:
   pull_request:
     branches: [main]
@@ -29,7 +29,7 @@ jobs:
                   return e.code,d,e.headers.get('Access-Control-Allow-Origin')
               except Exception as e:return 0,{'error':type(e).__name__},None
           h=call(); print('HEALTH',h); assert h[0]==200 and h[1]['trustedIngress'] and h[1]['publicEnabled'] and h[1]['sourceIpAvailable'] and h[2]==origin
-          d=call(direct);print('DIRECT',d[0]);assert d[0] in (401,403)
+          d=call(direct+'?check=private');print('DIRECT',d[0],d[1]);assert d[0] in (401,403)
           pre=call(method='OPTIONS');print('CORS',pre);assert pre[0]==204 and pre[2]==origin
           wrong=call(method='POST',body={'hero':'invalid','op':'result','payload':{} });print('INVALID HERO',wrong);assert wrong[0] in (400,403,404)
           def hero_test(hero):
