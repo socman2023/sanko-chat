@@ -28,7 +28,7 @@ jobs:
           base='https://api.globalping.io/v1/measurements'
           jobs=[]
           for suffix in ('','?probe=oleshka','?probe=sanko'):
-              data={'type':'http','target':'functions.yandexcloud.net','locations':[{'magic':'Russia+eyeball-network'},{'country':'LT'}],'limit':6,'measurementOptions':{'protocol':'HTTPS','request':{'method':'GET','path':'/d4e4ji6pi9fu9i41ma0a'+suffix,'headers':{'Origin':'https://socman2023.github.io'}}}}
+              data={'type':'http','target':'functions.yandexcloud.net','locations':[{'magic':'Russia+eyeball-network'},{'country':'LT'}],'limit':6,'measurementOptions':{'protocol':'HTTPS','request':{'method':'GET','path':'/d4e4ji6pi9fu9i41ma0a','query':suffix.lstrip('?'),'headers':{'Origin':'https://socman2023.github.io'}}}}
               status,out,ms=req(base,data);print('CREATED',suffix,status,out)
               if isinstance(out,dict) and out.get('id'):jobs.append((suffix,out['id']))
           for suffix,id in jobs:
@@ -39,5 +39,5 @@ jobs:
               if not isinstance(out,dict):continue
               for x in out.get('results',[]):
                   p=x.get('probe',{});r=x.get('result',{});raw=r.get('rawOutput','')
-                  print('PROBE',suffix,p.get('country'),p.get('city'),p.get('network'),json.dumps({k:r.get(k) for k in ['status','statusCode','timings']},ensure_ascii=False),'BODY',raw[-700:])
+                  print('PROBE',suffix,p.get('country'),p.get('city'),p.get('network'),json.dumps({k:r.get(k) for k in ['status','statusCode','timings']},ensure_ascii=False),'BODY',str(r.get('rawBody',raw))[-700:])
           PY
