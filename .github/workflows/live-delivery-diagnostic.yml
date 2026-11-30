@@ -1,4 +1,4 @@
-name: Shared gateway 0.3.0 and configured Sanko
+name: Verify latest Yandex gateway 0.3.0
 on:
   pull_request:
     branches: [main]
@@ -8,48 +8,18 @@ permissions:
 jobs:
   verify:
     runs-on: ubuntu-latest
-    timeout-minutes: 4
+    timeout-minutes: 2
     steps:
-      - name: Verify configured Yandex gateway
-        run: |
+      - run: |
           python3 -u - <<'PY'
           import urllib.request,urllib.error,json
-          url='https://functions.yandexcloud.net/d4e4ji6pi9fu9i41ma0a?check=revision'
+          url='https://functions.yandexcloud.net/d4e4ji6pi9fu9i41ma0a'
           with urllib.request.urlopen(url,timeout=15) as r:
               d=json.load(r);print('GATEWAY',d)
+              assert d['version']=='0.3.0' and d['publicConfigured'] and not d['publicEnabled'] and d['pilotConfigured'] and not d['trustedIngress']
+          req=urllib.request.Request(url,data=b'{"hero":"oleshka","op":"gateway-check"}',headers={'Content-Type':'application/json'})
+          try:
+              with urllib.request.urlopen(req,timeout=15) as r:raise AssertionError('unexpected public access')
+          except urllib.error.HTTPError as e:
+              print('DENIED',e.code,e.read().decode());assert e.code==403
           PY
-      - run: |
-          npm install --no-audit --no-fund playwright
-          npx playwright install chromium
-      - run: |
-          node --input-type=module <<'JS'
-          import {chromium} from 'playwright';
-          const browser=await chromium.launch({headless:true});
-          const page=await browser.newPage();
-          try{
-            for(const hero of ['oleshka','sanko']){
-              const url='https://'+hero+'-chat-api.boysinger2008.workers.dev';
-              const health=url+(hero==='sanko'?'/health':'/');
-              try{
-                await page.goto(health,{timeout:20000});
-                const out=await page.evaluate(async({url,health})=>{
-                  const r=await fetch(health),d=await r.json();
-                  const check=await fetch(url+'/api/chat/gateway-check',{method:'POST',headers:{'Content-Type':'text/plain;charset=UTF-8'},body:'{}'});
-                  return {status:r.status,version:d.version||d.engine,gatewayProtocol:d.gatewayProtocol,gatewayConfigured:d.gatewayConfigured,deliveryProtocol:d.deliveryProtocol,unsignedStatus:check.status,unsignedResponse:await check.json()};
-                },{url,health});
-                console.log('WORKER',hero,JSON.stringify(out));
-              }catch(e){console.log('WORKER_ERROR',hero,String(e));}
-              try{
-                const root='https://socman2023.github.io/'+hero+'-chat/';
-                await page.goto(root,{timeout:20000,waitUntil:'domcontentloaded'});
-                const out=await page.evaluate(async()=>{
-                  const script=[...document.scripts].find(s=>s.src.includes('/assets/delivery.js'));
-                  if(!script)return {script:false};
-                  const r=await fetch(script.src,{cache:'no-store'}),s=await r.text();
-                  return {status:r.status,prepared:s.includes('function routedSubmit'),disabled:s.includes("const GATEWAY_URL=''"),script:script.src};
-                });
-                console.log('PAGES',hero,JSON.stringify(out));
-              }catch(e){console.log('PAGES_ERROR',hero,String(e));}
-            }
-          }finally{await browser.close();}
-          JS
