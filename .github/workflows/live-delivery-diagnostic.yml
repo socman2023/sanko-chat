@@ -1,4 +1,4 @@
-name: Live Oleshka gateway pilot deployment
+name: Shared gateway failover verification
 on:
   pull_request:
     branches: [main]
@@ -8,29 +8,14 @@ permissions:
 jobs:
   verify:
     runs-on: ubuntu-latest
-    timeout-minutes: 4
+    timeout-minutes: 5
     steps:
-      - name: Install Chromium
-        run: |
-          npm install --no-audit --no-fund playwright
-          npx playwright install chromium
-      - name: Verify live Worker and unsigned routes
-        run: |
-          node --input-type=module <<'JS'
-          import {chromium} from 'playwright';
-          const browser=await chromium.launch({headless:true});
-          const page=await browser.newPage();
-          try{
-            const url='https://oleshka-chat-api.boysinger2008.workers.dev';
-            await page.goto(url+'/',{timeout:25000});
-            const data=await page.evaluate(async url=>{
-              const out=[];
-              for(const [path,body] of [['/',null],['/api/chat/gateway-check',{}],['/api/chat/gateway-submit',{}],['/api/chat/gateway-result',{}]]){
-                try{const r=await fetch(url+path,body===null?{}:{method:'POST',headers:{'Content-Type':'text/plain;charset=UTF-8'},body:JSON.stringify(body)});out.push({path,status:r.status,data:await r.json()});}catch(e){out.push({path,error:String(e)});}
-              }
-              return out;
-            },url);
-            for(const x of data)console.log('LIVE',JSON.stringify(x));
-            if(!data[0]?.data?.gatewayConfigured||data[0].data.gatewayProtocol!==1||data.slice(1).some(x=>x.status!==403))process.exitCode=1;
-          }finally{await browser.close();}
-          JS
+      - uses: actions/checkout@v4
+        with:
+          ref: feature/yandex-gateway-routing
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --check assets/delivery.js && node --test tests/gateway-routing.test.mjs
+      - run: npm test
+      - run: node --test sanko-rebuild-clean/engine/tests/gateway-pilot.test.mjs
