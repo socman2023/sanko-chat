@@ -61,7 +61,8 @@
     const body={...payload,conversationId:p.conversationId,deliveryKey:p.deliveryKey,compact:true};
     const poll=recover(api,p,{attempts,wait,onPhase,signal:controller.signal,deadline,initialDelay:2000});
     const direct=(async()=>{
-      let r=await request(api+'/submit',body,Math.max(1,deadline-Date.now()),controller.signal);
+      // JSON carried as text/plain is a CORS-safelisted POST; no separate OPTIONS round trip.
+      let r=await request(api+'/submit',body,Math.max(1,deadline-Date.now()),controller.signal,true);
       if(controller.signal.aborted)return {state:'cancelled'};
       // Only a definitive unsupported route permits legacy compatibility.
       if(allowLegacy&&r.status===404&&['Not found','not_found'].includes(r.data?.error)){
