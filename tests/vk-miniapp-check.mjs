@@ -15,6 +15,8 @@ function mount(search="",opts={}) {
    id, style:{}, children:[], textContent:"", value:"", scrollHeight:48, scrollTop:0,
    disabled:false, hidden:true,
    addEventListener(name,fn) {this.handlers??={};this.handlers[name]=fn;},
+   setAttribute(name,value){this[name]=value;},
+   appendChild(item){this.children.push(item);return item;},
    append(...items){this.children.push(...items);},
    after(...items){this.afterNodes=items;},
    replaceChildren(){this.children=[];},
