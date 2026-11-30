@@ -1,4 +1,4 @@
-import {heroCountry} from '../engine/provider-cascade.mjs';
+import {heroCountry,heroModelsForCountry} from '../engine/provider-cascade.mjs';
 /** Delivery protocol v1. A random 256-bit capability stays in the browser.
  * Only its conversation-bound SHA-256 digest is stored as the admission ID.
  * No prompts/keys enter diagnostics; no generation on result/ack routes.
@@ -7,6 +7,33 @@ const HD_UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a
 const HD_KEY=/^[0-9a-f]{64}$/;
 const HD_TABLE='hero_chat_delivery_v1';
 const HD_PENDING_SECONDS=300,HD_RETENTION_SECONDS=30*86400;
+export const HD_AUDIT='hero_chat_attempt_log_v1';
+const auditSchemas=new WeakMap();
+export async function hdAuditSchema(db){
+  if(!auditSchemas.has(db)){
+    const task=(async()=>{
+      await db.prepare('CREATE TABLE IF NOT EXISTS '+HD_AUDIT+' (admission_id TEXT PRIMARY KEY NOT NULL, conversation_id TEXT NOT NULL, created_at INTEGER NOT NULL, question TEXT NOT NULL, country TEXT NOT NULL, colo TEXT NOT NULL, route TEXT NOT NULL, finished_at INTEGER, http_status INTEGER, error_code TEXT, attempts TEXT)').run();
+      await db.prepare('CREATE INDEX IF NOT EXISTS idx_hero_attempt_created ON '+HD_AUDIT+' (created_at)').run();
+    })();
+    auditSchemas.set(db,task);
+    try{await task;}catch(e){auditSchemas.delete(db);throw e;}
+  }else await auditSchemas.get(db);
+}
+async function hdAuditStart(db,identity,body,env){
+  const q=typeof body.message==='string'?body.message.trim():'';
+  if(!q||q.length>4000)return;
+  await hdAuditSchema(db);
+  await db.prepare('INSERT INTO '+HD_AUDIT+' (admission_id,conversation_id,created_at,question,country,colo,route) SELECT ?,?,?,?,?,?,? WHERE (SELECT COUNT(*) FROM '+HD_AUDIT+' WHERE created_at>=?)<2000 ON CONFLICT(admission_id) DO NOTHING')
+    .bind(identity.id,identity.conversationId,hdNow(),q,identity.country,identity.colo,heroModelsForCountry(identity.country,env).map(m=>m.id).join(' → '),hdNow()-86400).run();
+}
+async function hdAuditFinish(db,identity,result){
+  if(!identity.claimed){const admitted=await db.prepare('SELECT request_id FROM chat_admissions WHERE request_id=?').bind(identity.id).first();if(admitted)return;}
+  let data;try{data=await result.clone().json();}catch{}
+  const error=result.ok?null:(typeof data?.error==='string'&&/^[a-z0-9_]{1,80}$/i.test(data.error)?data.error:'http_'+result.status);
+  const attempts=JSON.stringify((identity.attempts||[]).map(a=>({model:a.model,provider:a.provider,result:a.result,status:a.status||null})));
+  await db.prepare('UPDATE '+HD_AUDIT+' SET finished_at=?,http_status=?,error_code=?,attempts=? WHERE admission_id=? AND (finished_at IS NULL OR ?=1)')
+    .bind(hdNow(),result.status,error,attempts,identity.id,identity.claimed?1:0).run();
+}
 const hdNow=()=>Math.floor(Date.now()/1000);
 const hdEncoder=new TextEncoder();
 const hdSchemas=new WeakMap();
@@ -105,6 +132,8 @@ async function hdMark(db,identity,{ack=false,issue='',recovered=false}={}){
 export async function hdPrune(db){
   await hdSchema(db);
   await db.prepare('DELETE FROM '+HD_TABLE+' WHERE created_at<?').bind(hdNow()-HD_RETENTION_SECONDS).run();
+  await hdAuditSchema(db);
+  await db.prepare('DELETE FROM '+HD_AUDIT+' WHERE created_at<?').bind(hdNow()-HD_RETENTION_SECONDS).run();
 }
 // HTML contains only a form; data is fetched after owner token verification.
 const HD_ADMIN_HTML='<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Журнал доставки чата</title><link rel="stylesheet" href="/admin/delivery.css"><main><h1>Журнал доставки</h1><p><a href="/admin/chats">Вернуться к разговорам</a></p><p>Показываются последние 100 принятых запросов. Подтверждение — сообщение браузера, не факт прочтения. Старые запросы без нового протокола не отображаются.</p><form id="form"><label>Административный токен <input id="token" type="password" autocomplete="off" required></label> <button>Обновить</button></form><p id="status" role="status"></p><div id="rows"></div></main><script src="/admin/delivery.js"></script></html>';
@@ -158,6 +187,7 @@ export async function hdRoute(request,env,ctx,{character,next,authorize}){
     headers.delete('Content-Length');
     const forwarded=new Request(url,{method:'POST',headers,body:JSON.stringify(body)});
     const task=(async()=>{
+      try{await hdAuditStart(db,identity,body,env);}catch{console.warn('hero_audit_start_failed');}
       let result;
       try{result=await next(forwarded,env,ctx,identity);}
       catch{result=hdJsonResponse({error:'server_processing_failed'},503,origin);}
@@ -165,6 +195,7 @@ export async function hdRoute(request,env,ctx,{character,next,authorize}){
       if(result.status===202){
         const found=await hdLookup(db,identity);return hdJsonResponse(found.data,found.status===404?202:found.status,origin);
       }
+      try{await hdAuditFinish(db,identity,result);}catch{console.warn('hero_audit_finish_failed');}
       try{if(identity.claimed){await hdFinish(db,identity,result);
         const found=await hdLookup(db,identity);if(found.data.delivery==='complete')return hdJsonResponse(found.data,found.status,origin);
       }}catch{console.warn('hero_delivery_persist_failed');}
