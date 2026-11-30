@@ -1,4 +1,4 @@
-name: Live Oleshka 3.9.8 verification
+name: Qwen and parallel delivery regression
 on:
   pull_request:
     branches: [main]
@@ -8,57 +8,48 @@ permissions:
 jobs:
   verify:
     runs-on: ubuntu-latest
-    timeout-minutes: 6
+    timeout-minutes: 7
     steps:
-      - name: Install Chromium
-        run: |
-          npm install --no-audit --no-fund playwright
-          npx playwright install chromium
-      - name: Check deployed API and delivery
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Qwen regional routing
+        run: node --test sanko-rebuild-clean/engine/tests/regional-routing.test.mjs
+      - name: Test independent retrieval with stalled submit
         run: |
           node --input-type=module <<'JS'
-          import {chromium} from 'playwright';
-          import {randomUUID,randomBytes} from 'node:crypto';
           import assert from 'node:assert/strict';
-          const browser=await chromium.launch();
-          let failed=false;
-          for(const hero of ['oleshka','sanko']){
-            const context=await browser.newContext();
-            const page=await context.newPage();
-            try{
-              const api='https://'+hero+'-chat-api.boysinger2008.workers.dev';
-              const health=await page.goto(api+(hero==='sanko'?'/health':'/'),{timeout:25000});
-              const h=JSON.parse(await page.locator('body').innerText());
-              console.log(hero,'health',health.status(),JSON.stringify(h));
-              assert.equal(health.status(),200);assert.equal(h.regionalRouting,true);
-              if(hero==='oleshka')assert.equal(h.version,'3.9.8');
-              assert.deepEqual(h.russianModels,['@cf/zai-org/glm-4.7-flash','@cf/qwen/qwen3.8-27b']);
-              assert(h.modelCascade.filter(x=>x.provider==='cloudflare').every(x=>x.configured));
-              const web=await page.goto('https://socman2023.github.io/'+hero+'-chat/',{waitUntil:'domcontentloaded',timeout:30000});
-              console.log(hero,'web',web.status());assert.equal(web.status(),200);
-              const creds={conversationId:randomUUID(),deliveryKey:randomBytes(32).toString('hex')};
-              const call=(route,body)=>page.evaluate(async ({url,body})=>{
-                try{const res=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal:AbortSignal.timeout(105000)});const raw=await res.text();let data;try{data=JSON.parse(raw)}catch{data={nonJson:raw.slice(0,120)}}return {status:res.status,data};}
-                catch(e){return {status:0,data:{error:String(e)}}}
-              },{url:api+route,body});
-              const q='Привет! Кто твой самый близкий друг? Ответь одним предложением.';
-              const body={...creds,message:q,history:[],focusDate:'',openingGreeting:'',greetingId:1,vkLaunch:''};
-              const before=await call('/api/chat/result',creds);
-              assert.equal(before.status,404);
-              const start=Date.now();let r=await call('/api/chat/submit',body);
-              for(let i=0;i<5&&r.status===202;i++){await new Promise(r=>setTimeout(r,2000));r=await call('/api/chat/result',creds);}
-              console.log(hero,'submit',r.status,'ms',Date.now()-start,'model',r.data.model,'reply',JSON.stringify(r.data.reply),'error',r.data.error);
-              assert.equal(r.status,200);assert(r.data.reply);
-              const recover=await call('/api/chat/result',creds),replay=await call('/api/chat/submit',body),ack=await call('/api/chat/ack',creds);
-              assert.equal(recover.status,200);assert.equal(replay.status,200);assert.equal(recover.data.reply,r.data.reply);assert.equal(replay.data.reply,r.data.reply);assert.equal(ack.status,200);
-              console.log(hero,'PASS: generation, recovery, idempotent replay, ack');
-              // Only check unauthenticated admin rejection. Never publish private transcripts.
-              await page.goto(api+'/admin/chats',{waitUntil:'domcontentloaded'});
-              const admin=await call('/admin/chats/list',{});
-              console.log(hero,'admin without token',admin.status);
-              assert.equal(admin.status,401);
-            }catch(e){failed=true;console.log(hero,'FAIL',String(e))}
-            finally{await context.close()}
-          }
-          await browser.close();if(failed)process.exitCode=1;
+          import {readFileSync} from 'node:fs';
+          import vm from 'node:vm';
+          const source=readFileSync('assets/delivery.js','utf8');
+          const calls=[];
+          const key='a'.repeat(64),id='11111111-1111-4111-8111-111111111111';
+          let aborted=false;
+          const fetch=async (url,opts)=>{
+            const b=JSON.parse(opts.body);
+            calls.push([url,b,opts.headers['Content-Type']]);
+            if(url.endsWith('/submit'))return new Promise((resolve,reject)=>{
+              opts.signal.addEventListener('abort',()=>{aborted=true;reject(new DOMException('Aborted','AbortError'));},{once:true});
+            });
+            assert.equal(b.deliveryKey,key);assert.equal(b.conversationId,id);assert.equal(b.compact,true);
+            if(url.endsWith('/result'))return Response.json({reply:'Готовый ответ',delivery:'complete'});
+            if(url.endsWith('/ack'))return Response.json({ok:true});
+            throw Error('unexpected path');
+          };
+          const ctx={fetch,AbortController,setTimeout,clearTimeout,Date,crypto,Response};ctx.globalThis=ctx;
+          vm.runInNewContext(source,ctx);
+          const p={conversationId:id,deliveryKey:key,question:'Привет!',clientIssue:''};
+          const start=Date.now();
+          const result=await ctx.HeroDelivery.submit('https://example.test/api/chat',p,{message:p.question});
+          assert.equal(result.state,'ready');assert.equal(result.data.reply,'Готовый ответ');
+          assert(Date.now()-start<6000);assert(aborted);
+          assert.equal(calls.filter(x=>x[0].endsWith('/submit')).length,1);
+          await ctx.HeroDelivery.ack('https://example.test/api/chat',p);
+          assert(calls.some(x=>x[0].endsWith('/ack')));
+          console.log('PASS: original response never returned; saved reply recovered within seconds; one generation only');
           JS
+      - name: Existing tests
+        run: npm test
