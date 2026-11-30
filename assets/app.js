@@ -151,6 +151,7 @@
     if (unlockTimer) clearTimeout(unlockTimer);
     unlockTimer = 0;
     retryDelivery.hidden=!pendingDelivery||busy;
+    retryDelivery.textContent=pendingDelivery?.notFound?'Повторить отправку того же запроса':'Проверить получение ответа';
     if (busy) return;
     if(pendingDelivery){input.disabled=true;send.disabled=true;return;}
     const remaining = limitUntil - Date.now();
@@ -320,12 +321,12 @@
         save();render();addNotice(HeroDelivery.errorText(r.data));
         if(!r.legacy&&r.data?.delivery==='complete')void HeroDelivery.ack(API,p);
       }else{
-        save();error('Ответ пока не получен. Нажми «Проверить получение ответа» — готовый ответ будет восстановлен без повторной генерации.');
+        save();error(p.notFound?'Сервер пока не зарегистрировал запрос. Можно повторить отправку с тем же идентификатором.':'Ответ пока не получен. Нажми «Проверить получение ответа» — готовый ответ будет восстановлен без повторной генерации.');
       }
     }catch{save();error('Связь прервалась. Вопрос сохранён; можно проверить получение ответа.');}
     finally{setBusy(false);applyLimitLock();if(!input.disabled&&refocusAfterSend())input.focus();}
   }
-  retryDelivery.addEventListener('click',()=>void deliverPending('submit'));
+  retryDelivery.addEventListener('click',()=>void deliverPending(pendingDelivery?.notFound?'submit':'recover'));
   input.addEventListener('input', resize);
   input.addEventListener('keydown', event => {
     if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
