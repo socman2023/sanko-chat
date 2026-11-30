@@ -39,6 +39,94 @@
     }catch(e){return done({issue:signal?.aborted?'cancelled':c.signal.aborted||e?.name==='AbortError'?'timeout':'network'});}
     finally{clearTimeout(t);signal?.removeEventListener('abort',cancel);}
   }
+
+  // Public URL only. Empty until private ingress is verified end to end.
+  const GATEWAY_URL='';
+  function gatewayFor(api){
+    if(!GATEWAY_URL)return null;
+    try{
+      const u=new URL(api),g=new URL(GATEWAY_URL);
+      const hero=({'oleshka-chat-api.boysinger2008.workers.dev':'oleshka','sanko-chat-api.boysinger2008.workers.dev':'sanko'})[u.hostname];
+      if(!hero||u.protocol!=='https:'||u.pathname!=='/api/chat'||g.protocol!=='https:'||!g.hostname.endsWith('.apigw.yandexcloud.net')||g.pathname!=='/chat'||g.username||g.password||g.search||g.hash)return null;
+      return {url:g.href,hero};
+    }catch{return null;}
+  }
+  function isTransportIssue(r){
+    return !!(r?.issue&&r.issue!=='cancelled')||[502,504].includes(r?.status)||['upstream_timeout','upstream_unavailable','gateway_public_disabled','pilot_access_denied','unverified_http_context','unverified_source_ip','gateway_signature_invalid'].includes(r?.data?.error);
+  }
+  function routedRequest(api,op,body,ms,signal,route){
+    const g=route==='gateway'&&gatewayFor(api);
+    return g?request(g.url,{hero:g.hero,op,payload:body},ms,signal,true):request(api+'/'+op,body,ms,signal,true);
+  }
+  async function routedRecover(api,p,{attempts=16,wait=2500,onPhase=()=>{},signal,deadline=Date.now()+65000,initialDelay=0,onDirectFailure=()=>{}}={}){
+    if(signal?.aborted)return {state:'cancelled'};
+    onPhase('recovering');p.notFound=false;
+    if(initialDelay)await delay(initialDelay);
+    let route=p.route==='gateway'?'gateway':'direct';
+    for(let i=0;i<attempts&&Date.now()<deadline;i++){
+      if(signal?.aborted)return {state:'cancelled'};
+      // A transport failure may change the next poll; never creates a message here.
+      if(p.route==='gateway'&&route==='direct'&&i===0)route='gateway';
+      const r=await routedRequest(api,'result',credentials(p),Math.max(1,Math.min(6000,deadline-Date.now())),signal,route);
+      if(signal?.aborted)return {state:'cancelled'};
+      if(isTransportIssue(r)){
+        if(r.issue&&!p.clientIssue)p.clientIssue=r.issue;
+        if(route==='direct')onDirectFailure();
+        route=route==='direct'?'gateway':'direct';
+      }else{
+        const result=terminal(r);
+        if(result&&result.state!=='pending'){p.route=route;return result;}
+        if(r.ok||r.status===404||r.status===409)p.route=route;
+        p.notFound=r.status===404&&r.data?.delivery==='not_found';
+      }
+      if(i+1<attempts&&Date.now()<deadline)await delay(Math.min(wait,Math.max(0,deadline-Date.now())));
+    }
+    return {state:'pending'};
+  }
+  async function routedSubmit(api,p,payload,{onPhase=()=>{},attempts=16,wait=2500,signal}={}){
+    if(signal?.aborted)return {state:'cancelled'};
+    p.notFound=false;p.route='direct';onPhase('sending');
+    const controller=new AbortController(),cancel=()=>controller.abort();
+    signal?.addEventListener('abort',cancel,{once:true});
+    const deadline=Date.now()+65000;
+    const body={...payload,conversationId:p.conversationId,deliveryKey:p.deliveryKey,compact:true};
+    let finished=false,secondaryStarted=false,resolveTerminal;
+    const found=new Promise(resolve=>{resolveTerminal=resolve;});
+    function finish(r,route){
+      if(finished||controller.signal.aborted)return;
+      finished=true;p.route=route;resolveTerminal(r);
+    }
+    const secondary=()=>{
+      if(secondaryStarted||finished||controller.signal.aborted)return;
+      secondaryStarted=true;p.route='gateway';void send('gateway');
+    };
+    async function send(route){
+      const r=await routedRequest(api,'submit',body,Math.max(1,Math.min(route==='gateway'?9500:65000,deadline-Date.now())),controller.signal,route);
+      if(controller.signal.aborted||finished)return;
+      if(isTransportIssue(r)){
+        if(r.issue&&!p.clientIssue)p.clientIssue=r.issue;
+        if(route==='direct')secondary();
+        return;
+      }
+      const result=terminal(r);
+      if(result&&result.state!=='pending'){finish(result,route);return;}
+      if(r.data?.error&&r.status!==202&&r.data.delivery!=='unknown'&&r.data.delivery!=='pending'){
+        // A quota/auth/content error is definitive, not a reason to route around it.
+        // If a second transport was already started, recover the authoritative record.
+        if(!secondaryStarted||route==='gateway')finish({state:'failed',data:r.data},route);
+      }
+    }
+    const cancelled=new Promise(resolve=>controller.signal.addEventListener('abort',()=>resolve({state:'cancelled'}),{once:true}));
+    const timer=setTimeout(()=>resolveTerminal({state:'pending'}),Math.max(1,deadline-Date.now()));
+    try{
+      void send('direct');
+      const poll=routedRecover(api,p,{attempts,wait,onPhase,signal:controller.signal,deadline,initialDelay:2000,onDirectFailure:secondary});
+      // Poll exhaustion does not cancel an in-flight generation before the common deadline.
+      const polled=poll.then(r=>r.state==='pending'?found:r);
+      return await Promise.race([found,polled,cancelled]);
+    }finally{finished=true;clearTimeout(timer);controller.abort();signal?.removeEventListener('abort',cancel);}
+  }
+
   function terminal(r){
     if(r?.ok&&r.status!==202&&typeof r.data?.reply==='string'&&r.data.reply.trim())
       return {state:'ready',data:r.data};
@@ -51,6 +139,7 @@
   // Never send a second generation request automatically.
   async function recover(api,p,{attempts=16,wait=2500,onPhase=()=>{},signal,deadline=Date.now()+65000,initialDelay=0}={}){
     if(signal?.aborted)return {state:'cancelled'};
+    if(gatewayFor(api))return routedRecover(api,p,{attempts,wait,onPhase,signal,deadline,initialDelay});
     onPhase('recovering');
     p.notFound=false;
     if(initialDelay)await delay(initialDelay);
@@ -67,6 +156,7 @@
   }
   async function submit(api,p,payload,{allowLegacy=false,onPhase=()=>{},attempts=16,wait=2500,signal}={}){
     if(signal?.aborted)return {state:'cancelled'};
+    if(gatewayFor(api))return routedSubmit(api,p,payload,{onPhase,attempts,wait,signal});
     p.notFound=false;onPhase('sending');
     const controller=new AbortController(),cancel=()=>controller.abort();
     signal?.addEventListener('abort',cancel,{once:true});
@@ -99,7 +189,12 @@
       return first;
     }finally{controller.abort();signal?.removeEventListener('abort',cancel);}
   }
-  async function ack(api,p){return request(api+'/ack',credentials(p),5000,undefined,true);}
+  async function ack(api,p){
+    if(!gatewayFor(api))return request(api+'/ack',credentials(p),5000,undefined,true);
+    const route=p.route==='gateway'?'gateway':'direct';
+    const r=await routedRequest(api,'ack',credentials(p),6000,undefined,route);
+    return isTransportIssue(r)?routedRequest(api,'ack',credentials(p),6000,undefined,route==='gateway'?'direct':'gateway'):r;
+  }
   function errorText(data={}){
     const code=data.error;
     if(code==='quota_exhausted')return 'Достигнут лимит сообщений. Новый запрос пока невозможен.';
