@@ -11,7 +11,7 @@ import {ADMIN_HTML,ADMIN_CSS,ADMIN_SCRIPT} from './approved-admin-ui.mjs';
 const app=createSankoHandler({
   stagingMandatory:false,
   productionHealth:true,
-  adminUi:createAdminUiRoutes({html:ADMIN_HTML,css:ADMIN_CSS,js:ADMIN_SCRIPT})
+  adminUi:createAdminUiRoutes({html:ADMIN_HTML.replace('</nav>','<a href="/admin/delivery">Доставка</a></nav>'),css:ADMIN_CSS,js:ADMIN_SCRIPT})
 });
 export default {
   fetch:(request,env,ctx)=>hdRoute(request,env,ctx,{character:'sanko',next:(r,e,c,d)=>app.fetch(r,e,c,d),authorize:(r,e)=>authorizeAdmin(r,e.ADMIN_UPDATE_TOKEN)}),
