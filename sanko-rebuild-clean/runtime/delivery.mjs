@@ -1,0 +1,173 @@
+/** Delivery protocol v1. A random 256-bit capability stays in the browser.
+ * Only its conversation-bound SHA-256 digest is stored as the admission ID.
+ * No prompts/keys enter diagnostics; no generation on result/ack routes.
+ */
+const HD_UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const HD_KEY=/^[0-9a-f]{64}$/;
+const HD_TABLE='hero_chat_delivery_v1';
+const HD_PENDING_SECONDS=300,HD_RETENTION_SECONDS=30*86400;
+const hdNow=()=>Math.floor(Date.now()/1000);
+const hdEncoder=new TextEncoder();
+const hdSchemas=new WeakMap();
+export async function hdSchema(db){
+  if(!db?.prepare)throw Error('delivery_database_unavailable');
+  if(!hdSchemas.has(db)){
+    const task=db.prepare('CREATE TABLE IF NOT EXISTS '+HD_TABLE+' (admission_id TEXT PRIMARY KEY NOT NULL, conversation_id TEXT NOT NULL, created_at INTEGER NOT NULL, finished_at INTEGER, acknowledged_at INTEGER, recovered_at INTEGER, client_issue TEXT, http_status INTEGER, error_code TEXT, payload TEXT)').run();
+    hdSchemas.set(db,task);
+    try{await task;}catch(e){hdSchemas.delete(db);throw e;}
+  }else await hdSchemas.get(db);
+}
+async function hdHash(character,conversation,key){
+  const bytes=await crypto.subtle.digest('SHA-256',hdEncoder.encode('heroes-delivery-v1|'+character+'|'+conversation+'|'+key));
+  return 'delivery:'+Array.from(new Uint8Array(bytes),b=>b.toString(16).padStart(2,'0')).join('');
+}
+export async function hdIdentity(character,body){
+  if(!['oleshka','sanko'].includes(character)||!HD_UUID.test(body?.conversationId||'')||!HD_KEY.test(body?.deliveryKey||''))
+    return null;
+  return {id:await hdHash(character,body.conversationId,body.deliveryKey),conversationId:body.conversationId};
+}
+async function hdJson(request,max=35000){
+  const declared=Number(request.headers.get('Content-Length')||0);
+  if(declared>max||!request.body)throw Error('invalid_body');
+  const reader=request.body.getReader(),decoder=new TextDecoder();let size=0,text='';
+  try{
+    while(true){const {done,value}=await reader.read();if(done)break;
+      size+=value.byteLength;if(size>max){void reader.cancel().catch(()=>{});throw Error('body_too_large');}
+      text+=decoder.decode(value,{stream:true});}
+    text+=decoder.decode();
+  }finally{reader.releaseLock();}
+  const v=JSON.parse(text);if(!v||typeof v!=='object'||Array.isArray(v))throw Error('invalid_body');return v;
+}
+const hdJsonResponse=(value,status=200,origin='')=>new Response(JSON.stringify(value),{status,headers:{
+  'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff',
+  'Referrer-Policy':'no-referrer',...(origin?{'Access-Control-Allow-Origin':origin,'Vary':'Origin'}:{})}});
+async function hdLookup(db,identity){
+  const row=await db.prepare('SELECT * FROM '+HD_TABLE+' WHERE admission_id=? AND conversation_id=?')
+    .bind(identity.id,identity.conversationId).first();
+  const admitted=await db.prepare('SELECT created_at FROM chat_admissions WHERE request_id=?').bind(identity.id).first();
+  if(!admitted)return {status:404,data:{delivery:'not_found'}};
+  if(row?.payload&&row.finished_at){
+    let payload;try{payload=JSON.parse(row.payload);}catch{}
+    if(payload&&typeof payload==='object'){
+      return {status:Number(row.http_status)||503,data:{...payload,delivery:'complete'}};
+    }
+  }
+  // Recover a paid answer even if the request was disconnected before the
+  // final HTTP envelope was saved. No lookup by conversation ID alone.
+  const turn=await db.prepare('SELECT reply,model,status FROM chat_turns WHERE admission_id=? AND conversation_id=? ORDER BY id DESC LIMIT 1')
+    .bind(identity.id,identity.conversationId).first();
+  if(turn?.status==='answered'&&typeof turn.reply==='string'&&turn.reply.trim())
+    return {status:200,data:{conversationId:identity.conversationId,reply:turn.reply,model:turn.model,delivery:'complete',recovered:true}};
+  if(turn&&turn.status!=='answered')return {status:503,data:{error:'server_processing_failed',delivery:'complete'}};
+  if(hdNow()-Number(admitted.created_at)>HD_PENDING_SECONDS)
+    return {status:409,data:{error:'delivery_unknown',delivery:'unknown'}};
+  return {status:202,data:{delivery:'pending'}};
+}
+export async function hdStart(db,delivery){
+  if(!delivery)return;
+  await db.prepare('INSERT INTO '+HD_TABLE+' (admission_id,conversation_id,created_at) VALUES (?,?,?) ON CONFLICT(admission_id) DO NOTHING')
+    .bind(delivery.id,delivery.conversationId,hdNow()).run();
+}
+export async function hdFinish(db,identity,result){
+  // Only an admitted request can store a row, preventing unauthenticated
+  // arbitrary writes through the result/ack/invalid-message endpoints.
+  const admitted=await db.prepare('SELECT created_at FROM chat_admissions WHERE request_id=?').bind(identity.id).first();
+  if(!admitted)return;
+  let data;try{data=await result.clone().json();}catch{data={error:'server_invalid_response'};}
+  if(!data||typeof data!=='object')data={error:'server_invalid_response'};
+  // The original response contains only intended public chat data. Do not cache
+  // raw provider diagnostics or unexpected error bodies.
+  if(!result.ok){
+    data={error:typeof data.error==='string'&&/^[a-z0-9_]{1,80}$/i.test(data.error)?data.error:'server_processing_failed',
+      ...(typeof data.reply==='string'?{reply:data.reply.slice(0,800)}:{}),
+      ...(Number.isFinite(data.retryAt)?{retryAt:data.retryAt}:{}),
+      ...(typeof data.limitType==='string'?{limitType:data.limitType}:{})};
+  }
+  const payload=JSON.stringify(data);
+  if(payload.length>100000)throw Error('delivery_payload_too_large');
+  await db.prepare('INSERT INTO '+HD_TABLE+' (admission_id,conversation_id,created_at,finished_at,http_status,error_code,payload) VALUES (?,?,?,?,?,?,?) ON CONFLICT(admission_id) DO UPDATE SET finished_at=excluded.finished_at,http_status=excluded.http_status,error_code=excluded.error_code,payload=excluded.payload WHERE '+HD_TABLE+'.finished_at IS NULL')
+    .bind(identity.id,identity.conversationId,Number(admitted.created_at),hdNow(),result.status,data.error||null,payload).run();
+}
+const HD_ISSUES=new Set(['timeout','network','invalid_response','interrupted']);
+async function hdMark(db,identity,{ack=false,issue='',recovered=false}={}){
+  if(ack){
+    // Ack means browser explicitly reported displaying the response, not proof
+    // of human reading. No new row is created by a bogus capability.
+    await db.prepare('UPDATE '+HD_TABLE+' SET acknowledged_at=COALESCE(acknowledged_at,?) WHERE admission_id=? AND conversation_id=? AND finished_at IS NOT NULL')
+      .bind(hdNow(),identity.id,identity.conversationId).run();
+  }else if(HD_ISSUES.has(issue)||recovered){
+    await db.prepare('UPDATE '+HD_TABLE+' SET client_issue=COALESCE(client_issue,?), recovered_at=CASE WHEN ?=1 THEN COALESCE(recovered_at,?) ELSE recovered_at END WHERE admission_id=? AND conversation_id=?')
+      .bind(HD_ISSUES.has(issue)?issue:null,recovered?1:0,hdNow(),identity.id,identity.conversationId).run();
+  }
+}
+export async function hdPrune(db){
+  await hdSchema(db);
+  await db.prepare('DELETE FROM '+HD_TABLE+' WHERE created_at<?').bind(hdNow()-HD_RETENTION_SECONDS).run();
+}
+// HTML contains only a form; data is fetched after owner token verification.
+const HD_ADMIN_HTML='<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Журнал доставки чата</title><link rel="stylesheet" href="/admin/delivery.css"><main><h1>Журнал доставки</h1><p><a href="/admin/chats">Вернуться к разговорам</a></p><p>Показываются последние 100 принятых запросов. Подтверждение — сообщение браузера, не факт прочтения. Старые запросы без нового протокола не отображаются.</p><form id="form"><label>Административный токен <input id="token" type="password" autocomplete="off" required></label> <button>Обновить</button></form><p id="status" role="status"></p><div id="rows"></div></main><script src="/admin/delivery.js"></script></html>';
+const HD_ADMIN_CSS='body{background:#f0eadc;color:#243b3d;font:16px system-ui;margin:0}main{max-width:1100px;margin:auto;padding:24px}input,button{padding:10px;font:inherit}article{background:#fffaf0;margin:10px 0;padding:12px;border:1px solid #d5c6a9;border-radius:8px;overflow-wrap:anywhere}small{display:block;color:#52666b}';
+const HD_ADMIN_JS="document.getElementById('form').onsubmit=async e=>{e.preventDefault();const out=document.getElementById('rows'),s=document.getElementById('status');s.textContent='Загрузка…';try{const r=await fetch('/admin/delivery/data',{method:'POST',headers:{Authorization:'Bearer '+document.getElementById('token').value,'Content-Type':'application/json'},body:'{}'});const d=await r.json();if(!r.ok)throw Error('HTTP '+r.status);out.replaceChildren();for(const x of d.rows){const a=document.createElement('article'),h=document.createElement('strong'),p=document.createElement('small');h.textContent=new Date(x.created_at*1000).toLocaleString('ru-RU')+' · '+(x.acknowledged_at?'Браузер подтвердил получение':x.finished_at?'Ответ готов, подтверждения нет':x.state==='unknown'?'Результат не подтверждён':'Обработка');p.textContent='Разговор '+x.conversation_id.slice(0,8)+' · HTTP '+(x.http_status??'—')+' · '+(x.error_code||'без серверной ошибки')+' · '+(x.client_issue||'нет сообщения о сбое браузера')+(x.recovered_at?' · восстановлен':'');a.append(h,p);out.append(a)}s.textContent='Запросов: '+d.rows.length}catch(e){s.textContent='Не удалось загрузить журнал: '+e.message}};";
+const HD_ADMIN_HEADERS={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','X-Frame-Options':'DENY','Referrer-Policy':'no-referrer','Content-Security-Policy':"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'"};
+export async function hdAdmin(request,env,authorize){
+  const path=new URL(request.url).pathname,origin=request.headers.get('Origin');
+  if(origin&&origin!==new URL(request.url).origin)return hdJsonResponse({error:'forbidden_origin'},403);
+  const pages={'/admin/delivery':[HD_ADMIN_HTML,'text/html'],'/admin/delivery.css':[HD_ADMIN_CSS,'text/css'],'/admin/delivery.js':[HD_ADMIN_JS,'application/javascript']};
+  if(Object.hasOwn(pages,path)&&request.method==='GET'){
+    const [body,type]=pages[path];return new Response(body,{headers:{...HD_ADMIN_HEADERS,'Content-Type':type+'; charset=utf-8'}});
+  }
+  if(path!=='/admin/delivery/data'||request.method!=='POST')return hdJsonResponse({error:'not_found'},404);
+  if(!await authorize(request,env))return hdJsonResponse({error:'unauthorized'},401);
+  try{
+    await hdSchema(env.GUARD_DB);
+    const r=await env.GUARD_DB.prepare('SELECT conversation_id,created_at,finished_at,acknowledged_at,recovered_at,client_issue,http_status,error_code FROM '+HD_TABLE+' ORDER BY created_at DESC LIMIT 100').all();
+    return hdJsonResponse({rows:(r.results||[]).map(x=>({...x,state:x.finished_at?'complete':hdNow()-x.created_at>HD_PENDING_SECONDS?'unknown':'pending'}))});
+  }catch{return hdJsonResponse({error:'delivery_database_unavailable'},503);}
+}
+export async function hdRoute(request,env,ctx,{character,next,authorize}){
+  const url=new URL(request.url),path=url.pathname,origin=request.headers.get('Origin')||'';
+  if(path.startsWith('/admin/delivery'))return hdAdmin(request,env,authorize);
+  if(!['/api/chat/submit','/api/chat/result','/api/chat/ack'].includes(path)||request.method==='OPTIONS')
+    return next(request,env,ctx,null);
+  if(request.method!=='POST')return hdJsonResponse({error:'method_not_allowed'},405,origin);
+  if(origin&&origin!=='https://socman2023.github.io'&&origin!==url.origin)
+    return hdJsonResponse({error:'forbidden_origin'},403);
+  let body;
+  try{body=await hdJson(request,path.endsWith('/submit')?35000:2000);}catch{return hdJsonResponse({error:'invalid_body'},400,origin);}
+  const identity=await hdIdentity(character,body);
+  if(!identity)return hdJsonResponse({error:'invalid_delivery_key'},400,origin);
+  const db=env.GUARD_DB;
+  try{
+    await hdSchema(db);
+    if(path.endsWith('/ack')){
+      await hdMark(db,identity,{ack:true});
+      return hdJsonResponse({ok:true},200,origin);
+    }
+    const existing=await hdLookup(db,identity);
+    if(path.endsWith('/result')||existing.status!==404){
+      await hdMark(db,identity,{issue:body.clientIssue,recovered:existing.status===200&&existing.data.delivery==='complete'&&path.endsWith('/result')});
+      return hdJsonResponse(existing.data,existing.status,origin);
+    }
+    // Do not store or forward the bearer key to model or logs.
+    delete body.deliveryKey;delete body.clientIssue;
+    url.pathname='/api/chat';const headers=new Headers(request.headers);
+    headers.delete('Content-Length');
+    const forwarded=new Request(url,{method:'POST',headers,body:JSON.stringify(body)});
+    const task=(async()=>{
+      let result;
+      try{result=await next(forwarded,env,ctx,identity);}
+      catch{result=hdJsonResponse({error:'server_processing_failed'},503,origin);}
+      // The concurrent loser must never overwrite the winning request's record.
+      if(result.status===202){
+        const found=await hdLookup(db,identity);return hdJsonResponse(found.data,found.status===404?202:found.status,origin);
+      }
+      try{await hdFinish(db,identity,result);}
+      catch{console.warn('hero_delivery_persist_failed');}
+      return result;
+    })();
+    // Keeps persistence alive on a disconnect within the Workers execution
+    // lifetime. It is not a guarantee of unbounded background generation.
+    if(ctx?.waitUntil)ctx.waitUntil(task.then(()=>{},()=>{}));
+    return await task;
+  }catch{return hdJsonResponse({error:'delivery_database_unavailable'},503,origin);}
+}
