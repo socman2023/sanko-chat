@@ -28,7 +28,7 @@ VK_OWNER_USER_ID = "1029851985"
 # transient API errors or empty/truncated answers. Billing tier unchanged.
 GEMINI_MODEL_ORDER = "gemini-3.5-flash-lite,gemini-3.1-flash-lite,gemini-3.6-flash,gemini-3.8-flash"
 # Primary plus shared ordered cascade in engine/provider-cascade.mjs.
-# Native Workers AI reserves: GLM 4.7 Flash, then Qwen 3.8 27B via AI binding.
+# Qwen 3.8 27B is the only Workers AI chat model; RU uses it exclusively.
 # No external reserve API keys. Account-wide free quota applies.
 GEMINI_MODEL = "gemini-3.5-flash-lite"
 STAGING_MODE = "false"
