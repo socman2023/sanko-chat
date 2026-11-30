@@ -67,9 +67,10 @@
       return {state:'failed',data:r.data||{error:'legacy_delivery_unknown'},legacy:true};
     }
     const result=terminal(r);if(result)return result;
-    if(r.data?.error&&r.status!==202&&r.status!==503&&r.status!==504)
-      return {state:'failed',data:r.data};
-    if(r.data?.error&&['provider_unavailable','provider_quota','provider_busy','service_unavailable','response_blocked','response_quality_failed','chronicle_unavailable','profile_not_approved','not_configured','quota_exhausted'].includes(r.data.error))
+    // A definite JSON rejection from the Worker is a terminal failure.
+    // Retry retrieval only when delivery is genuinely uncertain (network,
+    // invalid response, pending/unknown), not when the model refused.
+    if(r.data?.error&&r.status!==202&&r.data.delivery!=='unknown'&&r.data.delivery!=='pending')
       return {state:'failed',data:r.data};
     p.clientIssue=r.issue||'interrupted';
     return recover(api,p,{attempts,wait,onPhase,signal});
