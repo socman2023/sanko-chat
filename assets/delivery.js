@@ -40,8 +40,8 @@
     finally{clearTimeout(t);signal?.removeEventListener('abort',cancel);}
   }
 
-  // Public URL only. Empty until private ingress is verified end to end.
-  const GATEWAY_URL='';
+  // Verified public API Gateway; direct Worker remains primary. No client secrets.
+  const GATEWAY_URL='https://d5drb7roiblipd16mih3.g4vq2kuy.apigw.yandexcloud.net/chat';
   function gatewayFor(api){
     if(!GATEWAY_URL)return null;
     try{
