@@ -1,0 +1,38 @@
+name: Diagnose Oleshka response delivery
+on:
+  push:
+    branches: [audit/sanko-clean-live-smoke-20261107]
+    paths: [.github/workflows/diagnose-oleshka-response-delivery.yml]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Check current public Worker, browser preflight, exact chat request and timing
+        run: |
+          node --input-type=module <<'NODE'
+          const host='https://oleshka-chat-api.boysinger2008.workers.dev';
+          const origin='https://socman2023.github.io';
+          const h=await fetch(host+'/',{signal:AbortSignal.timeout(10000)});
+          const hd=await h.json();console.log('health',JSON.stringify({status:h.status,version:hd.version}));
+          const pre=await fetch(host+'/api/chat',{method:'OPTIONS',headers:{Origin:origin,'Access-Control-Request-Method':'POST','Access-Control-Request-Headers':'content-type'},signal:AbortSignal.timeout(10000)});
+          console.log('preflight',JSON.stringify({status:pre.status,origin:pre.headers.get('access-control-allow-origin'),methods:pre.headers.get('access-control-allow-methods'),headers:pre.headers.get('access-control-allow-headers')}));
+          const start=Date.now();
+          const conversationId=crypto.randomUUID();
+          try{
+            const r=await fetch(host+'/api/chat',{method:'POST',
+              headers:{Origin:origin,'Content-Type':'application/json','Sec-Fetch-Mode':'cors','Sec-Fetch-Site':'cross-site','Referer':origin+'/oleshka-chat/'},
+              body:JSON.stringify({message:'Привет! Как дела?',history:[],focusDate:'',conversationId,greetingId:1,vkLaunch:'',vkFirstName:'',vkFirstNameUserId:null}),
+              signal:AbortSignal.timeout(75000)});
+            const headersMs=Date.now()-start;
+            const raw=await r.text();let data;
+            try{data=JSON.parse(raw);}catch{}
+            console.log('delivery',JSON.stringify({http:r.status,headersMs,totalMs:Date.now()-start,
+              cors:r.headers.get('access-control-allow-origin'),contentType:r.headers.get('content-type'),jsonValid:!!data,
+              replyPresent:typeof data?.reply==='string'&&data.reply.length>0,model:data?.model,error:data?.error||null,
+              conversationMatched:data?.conversationId===conversationId}));
+            if(!r.ok||!data?.reply)process.exitCode=1;
+          }catch(e){console.log('deliveryException',JSON.stringify({name:e.name,elapsedMs:Date.now()-start}));process.exitCode=1;}
+          NODE
