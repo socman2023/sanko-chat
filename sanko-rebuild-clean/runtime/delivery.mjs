@@ -1,3 +1,4 @@
+import {heroCountry} from '../engine/provider-cascade.mjs';
 /** Delivery protocol v1. A random 256-bit capability stays in the browser.
  * Only its conversation-bound SHA-256 digest is stored as the admission ID.
  * No prompts/keys enter diagnostics; no generation on result/ack routes.
@@ -137,6 +138,7 @@ export async function hdRoute(request,env,ctx,{character,next,authorize}){
   try{body=await hdJson(request,path.endsWith('/submit')?35000:2000);}catch{return hdJsonResponse({error:'invalid_body'},400,origin);}
   const identity=await hdIdentity(character,body);
   if(!identity)return hdJsonResponse({error:'invalid_delivery_key'},400,origin);
+  identity.country=heroCountry(request);identity.colo=String(request.cf?.colo||'').slice(0,8);
   const db=env.GUARD_DB;
   try{
     await hdSchema(db);
