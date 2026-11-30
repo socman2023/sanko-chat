@@ -46,11 +46,10 @@ async function hdLookup(db,identity){
     .bind(identity.id,identity.conversationId).first();
   const admitted=await db.prepare('SELECT created_at FROM chat_admissions WHERE request_id=?').bind(identity.id).first();
   if(!admitted)return {status:404,data:{delivery:'not_found'}};
-  if(row?.payload&&row.finished_at){
-    let payload;try{payload=JSON.parse(row.payload);}catch{}
-    if(payload&&typeof payload==='object'){
-      return {status:Number(row.http_status)||503,data:{...payload,delivery:'complete'}};
-    }
+  let cached; if(row?.payload&&row.finished_at){
+    try{cached=JSON.parse(row.payload);}catch{}
+    if(cached&&row.http_status===200&&typeof cached.reply==='string'&&cached.reply.trim())
+      return {status:200,data:{...cached,delivery:'complete'}};
   }
   // Recover a paid answer even if the request was disconnected before the
   // final HTTP envelope was saved. No lookup by conversation ID alone.
@@ -58,6 +57,7 @@ async function hdLookup(db,identity){
     .bind(identity.id,identity.conversationId).first();
   if(turn?.status==='answered'&&typeof turn.reply==='string'&&turn.reply.trim())
     return {status:200,data:{conversationId:identity.conversationId,reply:turn.reply,model:turn.model,delivery:'complete',recovered:true}};
+  if(cached&&typeof cached==='object')return {status:Number(row.http_status)||503,data:{...cached,delivery:'complete'}};
   if(turn&&turn.status!=='answered')return {status:503,data:{error:'server_processing_failed',delivery:'complete'}};
   if(hdNow()-Number(admitted.created_at)>HD_PENDING_SECONDS)
     return {status:409,data:{error:'delivery_unknown',delivery:'unknown'}};
@@ -131,7 +131,7 @@ export async function hdRoute(request,env,ctx,{character,next,authorize}){
   if(!['/api/chat/submit','/api/chat/result','/api/chat/ack'].includes(path)||request.method==='OPTIONS')
     return next(request,env,ctx,null);
   if(request.method!=='POST')return hdJsonResponse({error:'method_not_allowed'},405,origin);
-  if(origin&&origin!=='https://socman2023.github.io'&&origin!==url.origin)
+  if(character==='sanko'&&origin&&origin!=='https://socman2023.github.io'&&origin!==url.origin)
     return hdJsonResponse({error:'forbidden_origin'},403);
   let body;
   try{body=await hdJson(request,path.endsWith('/submit')?35000:2000);}catch{return hdJsonResponse({error:'invalid_body'},400,origin);}
@@ -142,7 +142,7 @@ export async function hdRoute(request,env,ctx,{character,next,authorize}){
     await hdSchema(db);
     if(path.endsWith('/ack')){
       const found=await hdLookup(db,identity);
-      if(found.data.delivery==='complete'&&found.status===200)await hdMark(db,identity,{ack:true});
+      if(found.data.delivery==='complete')await hdMark(db,identity,{ack:true});
       return hdJsonResponse({ok:true},200,origin);
     }
     const existing=await hdLookup(db,identity);
@@ -163,8 +163,9 @@ export async function hdRoute(request,env,ctx,{character,next,authorize}){
       if(result.status===202){
         const found=await hdLookup(db,identity);return hdJsonResponse(found.data,found.status===404?202:found.status,origin);
       }
-      try{if(identity.claimed)await hdFinish(db,identity,result);}
-      catch{console.warn('hero_delivery_persist_failed');}
+      try{if(identity.claimed){await hdFinish(db,identity,result);
+        if(!result.ok){const found=await hdLookup(db,identity);if(found.status===200)return hdJsonResponse(found.data,200,origin);}
+      }}catch{console.warn('hero_delivery_persist_failed');}
       return result;
     })();
     // Keeps persistence alive on a disconnect within the Workers execution
