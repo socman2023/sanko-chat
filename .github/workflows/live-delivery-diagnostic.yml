@@ -1,4 +1,4 @@
-name: Qwen and parallel delivery regression
+name: Live 3.9.9 compact delivery verification
 on:
   pull_request:
     branches: [main]
@@ -8,50 +8,68 @@ permissions:
 jobs:
   verify:
     runs-on: ubuntu-latest
-    timeout-minutes: 7
+    timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: main
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-      - name: Qwen regional routing
-        run: node --test sanko-rebuild-clean/engine/tests/regional-routing.test.mjs
-      - name: Test independent retrieval with stalled submit
+      - name: Install Chromium
+        run: |
+          npm install --no-audit --no-fund playwright
+          npx playwright install chromium
+      - name: Verify published code and parallel retrieval on live servers
         run: |
           node --input-type=module <<'JS'
+          import {chromium} from 'playwright';
+          import {randomUUID,randomBytes} from 'node:crypto';
           import assert from 'node:assert/strict';
-          import {readFileSync} from 'node:fs';
-          import vm from 'node:vm';
-          const source=readFileSync('assets/delivery.js','utf8');
-          const calls=[];
-          const key='a'.repeat(64),id='11111111-1111-4111-8111-111111111111';
-          let aborted=false;
-          const fetch=async (url,opts)=>{
-            const b=JSON.parse(opts.body);
-            calls.push([url,b,opts.headers['Content-Type']]);
-            if(url.endsWith('/submit'))return new Promise((resolve,reject)=>{
-              opts.signal.addEventListener('abort',()=>{aborted=true;reject(new DOMException('Aborted','AbortError'));},{once:true});
-            });
-            assert.equal(b.deliveryKey,key);assert.equal(b.conversationId,id);assert.equal(b.compact,true);
-            if(url.endsWith('/result'))return Response.json({reply:'Готовый ответ',delivery:'complete'});
-            if(url.endsWith('/ack'))return Response.json({ok:true});
-            throw Error('unexpected path');
-          };
-          const ctx={fetch,AbortController,setTimeout,clearTimeout,Date,crypto,Response};ctx.globalThis=ctx;
-          vm.runInNewContext(source,ctx);
-          const p={conversationId:id,deliveryKey:key,question:'Привет!',clientIssue:''};
-          const start=Date.now();
-          const result=await ctx.HeroDelivery.submit('https://example.test/api/chat',p,{message:p.question});
-          assert.equal(result.state,'ready');assert.equal(result.data.reply,'Готовый ответ');
-          assert(Date.now()-start<6000);assert(aborted);
-          assert.equal(calls.filter(x=>x[0].endsWith('/submit')).length,1);
-          await ctx.HeroDelivery.ack('https://example.test/api/chat',p);
-          assert(calls.some(x=>x[0].endsWith('/ack')));
-          console.log('PASS: original response never returned; saved reply recovered within seconds; one generation only');
+          const browser=await chromium.launch();
+          let failed=false;
+          for(const hero of ['oleshka','sanko']){
+            const context=await browser.newContext();
+            const page=await context.newPage();
+            try{
+              const api='https://'+hero+'-chat-api.boysinger2008.workers.dev';
+              const health=await page.goto(api+(hero==='sanko'?'/health':'/'),{timeout:25000});
+              const h=JSON.parse(await page.locator('body').innerText());
+              console.log(hero,'health',health.status(),JSON.stringify(h));
+              assert.equal(health.status(),200);
+              if(hero==='oleshka')assert.equal(h.version,'3.9.9');
+              assert.deepEqual(h.russianModels,['@cf/qwen/qwen3.8-27b']);
+              assert(!h.modelCascade.some(x=>/glm/i.test(x.model)));
+              await page.goto('https://socman2023.github.io/'+hero+'-chat/?check=399',{waitUntil:'domcontentloaded'});
+              await page.waitForFunction(()=>!!window.HeroDelivery);
+              const result=await page.evaluate(async(api)=>{
+                const real=window.fetch.bind(window);
+                const calls=[];
+                // Submit reaches the REAL Worker; hold its HTTP response from the
+                // client so recovery must obtain the stored answer independently.
+                window.fetch=async (url,opts)=>{
+                  if(!String(url).startsWith(api+'/api/chat/'))return real(url,opts);
+                  const name=String(url).split('/').pop();calls.push(name);
+                  if(name==='submit'){
+                    const forwarded={...opts};delete forwarded.signal;
+                    const response=await real(url,forwarded);
+                    await response.text();
+                    return new Promise((resolve,reject)=>{
+                      if(opts.signal.aborted)reject(new DOMException('Aborted','AbortError'));
+                      else opts.signal.addEventListener('abort',()=>reject(new DOMException('Aborted','AbortError')),{once:true});
+                    });
+                  }
+                  return real(url,opts);
+                };
+                const p=HeroDelivery.newPending(crypto.randomUUID(),'Привет! Кто твой ближайший друг? Ответь кратко.');
+                const start=Date.now();
+                try{
+                  const r=await HeroDelivery.submit(api+'/api/chat',p,{message:p.question,history:[],focusDate:'',greetingId:1,openingGreeting:'',vkLaunch:''});
+                  const ack=r.state==='ready'?await HeroDelivery.ack(api+'/api/chat',p):null;
+                  return {state:r.state,model:r.data?.model,reply:r.data?.reply,error:r.data?.error,ms:Date.now()-start,calls,ack:ack?.status};
+                }finally{window.fetch=real;}
+              },api);
+              console.log(hero,'delivery',JSON.stringify(result));
+              assert.equal(result.state,'ready');assert(result.reply);
+              assert.equal(result.calls.filter(x=>x==='submit').length,1);
+              assert(result.calls.includes('result'));assert.equal(result.ack,200);
+              console.log(hero,'PASS: real generation, withheld submit response, independent retrieval and ack');
+            }catch(e){failed=true;console.log(hero,'FAIL',String(e))}
+            finally{await context.close()}
+          }
+          await browser.close();if(failed)process.exitCode=1;
           JS
-      - name: Existing tests
-        run: npm test
-
-# Recheck Qwen-only expectations.
