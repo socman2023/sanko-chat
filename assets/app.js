@@ -32,7 +32,7 @@
   let conversation = [], conversationId = '', greetingId = 0, focusDate = '', pendingDelivery=null;
   const retryDelivery=document.createElement('button');retryDelivery.type='button';retryDelivery.className='new-chat';retryDelivery.style.cssText='align-self:center;';retryDelivery.textContent='Повторить';retryDelivery.hidden=true;errorBox.after(retryDelivery);
   let recoveryTimer=0, recoveryRounds=0, activeDelivery=null;
-  const waiting=document.createElement('div');waiting.textContent='…';waiting.setAttribute('role','status');waiting.setAttribute('aria-label','Ожидание ответа');waiting.style.cssText='padding:8px 18px;font-size:26px;opacity:.65;';
+  const waiting=document.createElement('div');waiting.textContent='Пишет…';waiting.setAttribute('role','status');waiting.setAttribute('aria-label','Ожидание ответа');waiting.style.cssText='padding:8px 18px;font-size:18px;font-style:italic;opacity:.8;';
   let openingGreetingShown = '';
   let limitUntil = 0, busy = false, visitorRole = 'stranger', visitorName = '';
   let visitorIsOleshka = false; // Set only by the server after signed VK launch verification.
@@ -316,7 +316,7 @@
         conversation.push({role:'user',text:p.question,deliveryFailed:true});
         pendingDelivery=null;
         if(Number.isFinite(Number(r.data?.retryAt))&&Number(r.data.retryAt)>Date.now())limitUntil=Number(r.data.retryAt);
-        save();render();error('Попробуй немного позже.');
+        save();render();error(FAILURE_NOTICE);
         if(!r.legacy&&r.data?.delivery==='complete')void HeroDelivery.ack(API,p);
       }else{
         save();scheduleRecovery();
@@ -342,7 +342,7 @@
         recoveryRounds++;
         clearTimeout(recoveryTimer);
         recoveryTimer=setTimeout(()=>{recoveryTimer=0;if(pendingDelivery&&!busy)void deliverPending('recover');},5000*recoveryRounds);
-      }else{error('Попробуй ещё раз.');}
+      }else{error(FAILURE_NOTICE);}
     }
     window.addEventListener('online',()=>{if(pendingDelivery&&!busy){recoveryRounds=0;void deliverPending('recover');}});
     retryDelivery.addEventListener('click',()=>{recoveryRounds=0;void deliverPending(pendingDelivery?.notFound?'submit':'recover');});
