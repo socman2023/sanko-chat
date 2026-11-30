@@ -23,11 +23,11 @@ jobs:
           code,h=call()
           print('GATEWAY HEALTH',code,h)
           assert code==200 and h['version']=='0.2.0-pilot'
-          assert h['httpContextVerified'] and h['sourceIpAvailable']
+          assert h['httpContextVerified'] and h['sourceIpAvailable'] and h['pilotConfigured']
           code,h=call('?probe=oleshka')
           print('PUBLIC PROBE',code,h)
           assert code==403 and h['error']=='public_probe_disabled'
           code,h=call(body={'hero':'oleshka','op':'gateway-check'})
           print('UNAUTHENTICATED CHECK',code,h)
-          assert code==503 and h['error']=='pilot_not_configured' or code==403 and h['error']=='pilot_access_denied'
+          assert code==403 and h['error']=='pilot_access_denied'
           PY
