@@ -65,6 +65,7 @@ async function hdLookup(db,identity){
 }
 export async function hdStart(db,delivery){
   if(!delivery)return;
+  delivery.claimed=true;
   await db.prepare('INSERT INTO '+HD_TABLE+' (admission_id,conversation_id,created_at) VALUES (?,?,?) ON CONFLICT(admission_id) DO NOTHING')
     .bind(delivery.id,delivery.conversationId,hdNow()).run();
 }
@@ -93,7 +94,7 @@ async function hdMark(db,identity,{ack=false,issue='',recovered=false}={}){
   if(ack){
     // Ack means browser explicitly reported displaying the response, not proof
     // of human reading. No new row is created by a bogus capability.
-    await db.prepare('UPDATE '+HD_TABLE+' SET acknowledged_at=COALESCE(acknowledged_at,?) WHERE admission_id=? AND conversation_id=? AND finished_at IS NOT NULL')
+    await db.prepare('UPDATE '+HD_TABLE+' SET acknowledged_at=COALESCE(acknowledged_at,?) WHERE admission_id=? AND conversation_id=?')
       .bind(hdNow(),identity.id,identity.conversationId).run();
   }else if(HD_ISSUES.has(issue)||recovered){
     await db.prepare('UPDATE '+HD_TABLE+' SET client_issue=COALESCE(client_issue,?), recovered_at=CASE WHEN ?=1 THEN COALESCE(recovered_at,?) ELSE recovered_at END WHERE admission_id=? AND conversation_id=?')
@@ -140,7 +141,8 @@ export async function hdRoute(request,env,ctx,{character,next,authorize}){
   try{
     await hdSchema(db);
     if(path.endsWith('/ack')){
-      await hdMark(db,identity,{ack:true});
+      const found=await hdLookup(db,identity);
+      if(found.data.delivery==='complete'&&found.status===200)await hdMark(db,identity,{ack:true});
       return hdJsonResponse({ok:true},200,origin);
     }
     const existing=await hdLookup(db,identity);
@@ -161,7 +163,7 @@ export async function hdRoute(request,env,ctx,{character,next,authorize}){
       if(result.status===202){
         const found=await hdLookup(db,identity);return hdJsonResponse(found.data,found.status===404?202:found.status,origin);
       }
-      try{await hdFinish(db,identity,result);}
+      try{if(identity.claimed)await hdFinish(db,identity,result);}
       catch{console.warn('hero_delivery_persist_failed');}
       return result;
     })();
