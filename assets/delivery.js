@@ -13,12 +13,12 @@
     return !!p&&keyPattern.test(p.deliveryKey||'')&&uuidPattern.test(p.conversationId||'')&&p.conversationId===conversationId&&
       typeof p.question==='string'&&p.question.length>0&&p.question.length<=4000&&Number.isFinite(p.createdAt);
   }
-  async function request(url,body,ms,signal){
+  async function request(url,body,ms,signal,simple=false){
     if(signal?.aborted)return {issue:'cancelled'};
     const c=new AbortController(),t=setTimeout(()=>c.abort(),ms);
     const cancel=()=>c.abort();signal?.addEventListener('abort',cancel,{once:true});
     try{
-      const r=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},
+      const r=await fetch(url,{method:'POST',headers:{'Content-Type':simple?'text/plain;charset=UTF-8':'application/json'},
         body:JSON.stringify(body),signal:c.signal,cache:'no-store'});
       let data;try{data=await r.json();}catch(e){return {issue:c.signal.aborted?'timeout':'invalid_response'};}
       if(!data||typeof data!=='object')return {issue:'invalid_response'};
@@ -33,49 +33,59 @@
     if(r?.data?.delivery==='complete')return {state:'failed',data:r.data};
     return null;
   }
-  const credentials=p=>({conversationId:p.conversationId,deliveryKey:p.deliveryKey,clientIssue:p.clientIssue||''});
-  async function recover(api,p,{attempts=8,wait=2500,onPhase=()=>{},signal}={}){
+  const credentials=p=>({conversationId:p.conversationId,deliveryKey:p.deliveryKey,clientIssue:p.clientIssue||'',compact:true});
+  // Poll the saved answer independently of the original connection.
+  // Never send a second generation request automatically.
+  async function recover(api,p,{attempts=16,wait=2500,onPhase=()=>{},signal,deadline=Date.now()+65000,initialDelay=0}={}){
     if(signal?.aborted)return {state:'cancelled'};
     onPhase('recovering');
     p.notFound=false;
-    for(let i=0;i<attempts;i++){
+    if(initialDelay)await delay(initialDelay);
+    for(let i=0;i<attempts&&Date.now()<deadline;i++){
       if(signal?.aborted)return {state:'cancelled'};
-      const r=await request(api+'/result',credentials(p),8000,signal);
+      const r=await request(api+'/result',credentials(p),Math.max(1,Math.min(4500,deadline-Date.now())),signal,true);
       if(signal?.aborted)return {state:'cancelled'};
-      const result=terminal(r);if(result)return result;
+      const result=terminal(r);if(result&&result.state!=='pending')return result;
       p.notFound=r.status===404&&r.data?.delivery==='not_found';
       if(r.issue&&!p.clientIssue)p.clientIssue=r.issue;
-      // 404 may mean the original request has not yet been admitted. Never
-      // start a new generation automatically, even if the lookup misses.
-      if(i+1<attempts)await delay(wait);
+      if(i+1<attempts&&Date.now()<deadline)await delay(Math.min(wait,Math.max(0,deadline-Date.now())));
     }
     return {state:'pending'};
   }
-  async function submit(api,p,payload,{allowLegacy=false,onPhase=()=>{},attempts=8,wait=2500,signal}={}){
+  async function submit(api,p,payload,{allowLegacy=false,onPhase=()=>{},attempts=16,wait=2500,signal}={}){
     if(signal?.aborted)return {state:'cancelled'};
     p.notFound=false;onPhase('sending');
-    const body={...payload,conversationId:p.conversationId,deliveryKey:p.deliveryKey};
-    let r=await request(api+'/submit',body,100000,signal);
-    if(signal?.aborted)return {state:'cancelled'};
-    // Transitional compatibility only: a confirmed unsupported route cannot
-    // have called the old chat generator. Never fall back after network errors.
-    if(allowLegacy&&r.status===404&&['Not found','not_found'].includes(r.data?.error)){
-      r=await request(api,payload,100000,signal);
-      if(signal?.aborted)return {state:'cancelled'};
-      const legacy=terminal(r);
-      if(legacy)return {...legacy,legacy:true};
-      return {state:'failed',data:r.data||{error:'legacy_delivery_unknown'},legacy:true};
-    }
-    const result=terminal(r);if(result)return result;
-    // A definite JSON rejection from the Worker is a terminal failure.
-    // Retry retrieval only when delivery is genuinely uncertain (network,
-    // invalid response, pending/unknown), not when the model refused.
-    if(r.data?.error&&r.status!==202&&r.data.delivery!=='unknown'&&r.data.delivery!=='pending')
-      return {state:'failed',data:r.data};
-    p.clientIssue=r.issue||'interrupted';
-    return recover(api,p,{attempts,wait,onPhase,signal});
+    const controller=new AbortController(),cancel=()=>controller.abort();
+    signal?.addEventListener('abort',cancel,{once:true});
+    const deadline=Date.now()+65000;
+    const body={...payload,conversationId:p.conversationId,deliveryKey:p.deliveryKey,compact:true};
+    const poll=recover(api,p,{attempts,wait,onPhase,signal:controller.signal,deadline,initialDelay:2000});
+    const direct=(async()=>{
+      let r=await request(api+'/submit',body,Math.max(1,deadline-Date.now()),controller.signal);
+      if(controller.signal.aborted)return {state:'cancelled'};
+      // Only a definitive unsupported route permits legacy compatibility.
+      if(allowLegacy&&r.status===404&&['Not found','not_found'].includes(r.data?.error)){
+        r=await request(api,payload,Math.max(1,deadline-Date.now()),controller.signal);
+        const legacy=terminal(r);
+        if(legacy&&legacy.state!=='pending')return {...legacy,legacy:true};
+        return {state:'failed',data:r.data||{error:'legacy_delivery_unknown'},legacy:true};
+      }
+      const result=terminal(r);if(result&&result.state!=='pending')return result;
+      if(r.data?.error&&r.status!==202&&r.data.delivery!=='unknown'&&r.data.delivery!=='pending')
+        return {state:'failed',data:r.data};
+      if(r.issue)p.clientIssue=r.issue;
+      return null;
+    })();
+    try{
+      const first=await Promise.race([direct,poll]);
+      if(first===null)return await poll;
+      // If polling ran out slightly earlier than the original request,
+      // allow the already-running submit to finish within the same deadline.
+      if(first.state==='pending')return (await direct)||first;
+      return first;
+    }finally{controller.abort();signal?.removeEventListener('abort',cancel);}
   }
-  async function ack(api,p){return request(api+'/ack',credentials(p),5000);}
+  async function ack(api,p){return request(api+'/ack',credentials(p),5000,undefined,true);}
   function errorText(data={}){
     const code=data.error;
     if(code==='quota_exhausted')return 'Достигнут лимит сообщений. Новый запрос пока невозможен.';
