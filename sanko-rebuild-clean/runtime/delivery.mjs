@@ -69,11 +69,22 @@ async function hdJson(request,max=35000){
 const hdJsonResponse=(value,status=200,origin='')=>new Response(JSON.stringify(value),{status,headers:{
   'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff',
   'Referrer-Policy':'no-referrer',...(origin?{'Access-Control-Allow-Origin':origin,'Vary':'Origin'}:{})}});
+function hdCompact(data){
+  const out={};
+  for(const k of ['conversationId','reply','model','delivery','error','retryAt','limitType','limitUntil','greetingId','recovered','fallbackUsed'])if(Object.hasOwn(data,k))out[k]=data[k];
+  if(typeof data.knowledge?.focusDate==='string')out.knowledge={focusDate:data.knowledge.focusDate};
+  return out;
+}
 async function hdLookup(db,identity){
   const row=await db.prepare('SELECT * FROM '+HD_TABLE+' WHERE admission_id=? AND conversation_id=?')
     .bind(identity.id,identity.conversationId).first();
   const admitted=await db.prepare('SELECT created_at FROM chat_admissions WHERE request_id=?').bind(identity.id).first();
-  if(!admitted)return {status:404,data:{delivery:'not_found'}};
+  if(!admitted){
+    try{const a=await db.prepare('SELECT finished_at,http_status,error_code FROM '+HD_AUDIT+' WHERE admission_id=? AND conversation_id=?').bind(identity.id,identity.conversationId).first();
+      if(a?.finished_at&&a.http_status>=400&&a.http_status!==429)return {status:Number(a.http_status),data:{delivery:'complete',error:a.error_code||'server_processing_failed'}};
+    }catch{}
+    return {status:404,data:{delivery:'not_found'}};
+  }
   let cached; if(row?.payload&&row.finished_at){
     try{cached=JSON.parse(row.payload);}catch{}
     if(cached&&row.http_status===200&&typeof cached.reply==='string'&&cached.reply.trim())
@@ -179,10 +190,10 @@ export async function hdRoute(request,env,ctx,{character,next,authorize}){
     const existing=await hdLookup(db,identity);
     if(path.endsWith('/result')||existing.status!==404){
       await hdMark(db,identity,{issue:body.clientIssue,recovered:existing.status===200&&existing.data.delivery==='complete'&&path.endsWith('/result')});
-      return hdJsonResponse(existing.data,existing.status,origin);
+      return hdJsonResponse(body.compact===true?hdCompact(existing.data):existing.data,existing.status,origin);
     }
     // Do not store or forward the bearer key to model or logs.
-    delete body.deliveryKey;delete body.clientIssue;
+    const compact=body.compact===true;delete body.deliveryKey;delete body.clientIssue;delete body.compact;
     url.pathname='/api/chat';const headers=new Headers(request.headers);
     headers.delete('Content-Length');
     const forwarded=new Request(url,{method:'POST',headers,body:JSON.stringify(body)});
@@ -197,7 +208,7 @@ export async function hdRoute(request,env,ctx,{character,next,authorize}){
       }
       try{await hdAuditFinish(db,identity,result);}catch{console.warn('hero_audit_finish_failed');}
       try{if(identity.claimed){await hdFinish(db,identity,result);
-        const found=await hdLookup(db,identity);if(found.data.delivery==='complete')return hdJsonResponse(found.data,found.status,origin);
+        const found=await hdLookup(db,identity);if(found.data.delivery==='complete')return hdJsonResponse(compact?hdCompact(found.data):found.data,found.status,origin);
       }}catch{console.warn('hero_delivery_persist_failed');}
       if(!identity.claimed&&!result.ok)console.info('hero_delivery_not_admitted',JSON.stringify({character,status:result.status}));
       return result;
