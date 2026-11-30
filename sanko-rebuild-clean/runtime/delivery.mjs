@@ -166,19 +166,38 @@ export async function hdAdmin(request,env,authorize){
     return hdJsonResponse({rows:(r.results||[]).map(x=>({...x,state:x.finished_at?'complete':hdNow()-x.created_at>HD_PENDING_SECONDS?'unknown':'pending'}))});
   }catch{return hdJsonResponse({error:'delivery_database_unavailable'},503);}
 }
+// Authenticate gateway metadata without trusting client headers.
+async function heroGatewayVerify(request,env,character,op,body){
+  const h=request.headers,ts=h.get('X-Hero-Gateway-Time'),ip=h.get('X-Hero-Gateway-IP'),sig=h.get('X-Hero-Gateway-Signature');
+  if(ts===null&&ip===null&&sig===null)return {present:false,ok:false};
+  const secret=env.GATEWAY_SHARED_SECRET;
+  if(typeof secret!=='string'||!/^[a-f0-9]{64}$/i.test(secret)||!/^\d{10}$/.test(ts||'')||Math.abs(Date.now()/1000-Number(ts))>60||!ip||ip.length>45||!/^[a-f0-9:.]+$/i.test(ip)||!/^[a-f0-9]{64}$/i.test(sig||''))return {present:true,ok:false};
+  try{
+    const encoder=new TextEncoder();const key=await crypto.subtle.importKey('raw',encoder.encode(secret),{name:'HMAC',hash:'SHA-256'},false,['verify']);
+    const bytes=Uint8Array.from(sig.match(/../g),x=>parseInt(x,16));
+    const ok=await crypto.subtle.verify('HMAC',key,bytes,encoder.encode(JSON.stringify(['heroes-gateway-v1',character,op,ts,ip,JSON.stringify(body)])));
+    return {present:true,ok,ip:ok?ip:null};
+  }catch{return {present:true,ok:false};}
+}
+
 export async function hdRoute(request,env,ctx,{character,next,authorize}){
-  const url=new URL(request.url),path=url.pathname,origin=request.headers.get('Origin')||'';
+  const url=new URL(request.url),wirePath=url.pathname,origin=request.headers.get('Origin')||'';
+  const viaGateway=/^\/api\/chat\/gateway-(check|submit|result|ack)$/.test(wirePath);
+  const path=viaGateway?wirePath.replace('/gateway-','/'):wirePath;
   if(path.startsWith('/admin/delivery'))return hdAdmin(request,env,authorize);
-  if(!['/api/chat/submit','/api/chat/result','/api/chat/ack'].includes(path)||request.method==='OPTIONS')
+  if(!['/api/chat/submit','/api/chat/result','/api/chat/ack','/api/chat/check'].includes(path)||request.method==='OPTIONS')
     return next(request,env,ctx,null);
   if(request.method!=='POST')return hdJsonResponse({error:'method_not_allowed'},405,origin);
   if(character==='sanko'&&origin&&origin!=='https://socman2023.github.io'&&origin!==url.origin)
     return hdJsonResponse({error:'forbidden_origin'},403);
   let body;
   try{body=await hdJson(request,path.endsWith('/submit')?35000:2000);}catch{return hdJsonResponse({error:'invalid_body'},400,origin);}
+  const gateway=await heroGatewayVerify(request,env,character,path.split('/').at(-1),body);
+  if((viaGateway&&!gateway.ok)||(!viaGateway&&gateway.present)||(!viaGateway&&path.endsWith('/check')))return hdJsonResponse({error:'gateway_signature_invalid'},403,origin);
+  if(path.endsWith('/check'))return hdJsonResponse({ok:true,gatewayProtocol:1},200,origin);
   const identity=await hdIdentity(character,body);
   if(!identity)return hdJsonResponse({error:'invalid_delivery_key'},400,origin);
-  identity.country=heroCountry(request);identity.colo=String(request.cf?.colo||'').slice(0,8);
+  identity.country=gateway.ok?'XX':heroCountry(request);identity.colo=gateway.ok?'YC':String(request.cf?.colo||'').slice(0,8);if(gateway.ok)identity.gatewayIP=gateway.ip;
   const db=env.GUARD_DB;
   try{
     await hdSchema(db);
@@ -196,6 +215,7 @@ export async function hdRoute(request,env,ctx,{character,next,authorize}){
     const compact=body.compact===true;delete body.deliveryKey;delete body.clientIssue;delete body.compact;
     url.pathname='/api/chat';const headers=new Headers(request.headers);
     headers.delete('Content-Length');
+    for(const k of ['X-Hero-Gateway-Time','X-Hero-Gateway-IP','X-Hero-Gateway-Signature'])headers.delete(k);
     const forwarded=new Request(url,{method:'POST',headers,body:JSON.stringify(body)});
     const task=(async()=>{
       try{await hdAuditStart(db,identity,body,env);}catch{console.warn('hero_audit_start_failed');}

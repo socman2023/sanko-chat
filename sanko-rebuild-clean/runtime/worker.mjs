@@ -164,7 +164,7 @@ export function createSankoHandler({personaLoader=async (env,message,history)=>e
       requiresApprovedPersona:true,
       realGeminiEnabled:env?.ENABLE_REAL_MODEL==='true',
       modelCascade:heroProviderStatus(env),
-      deliveryProtocol:productionHealth?1:0,regionalRouting:true,compactCurrentCanon:true,currentSituationMaxChars:900,russianModels:heroModelsForCountry('RU',env).map(m=>m.id),
+      deliveryProtocol:productionHealth?1:0,regionalRouting:true,gatewayProtocol:1,gatewayConfigured:/^[a-f0-9]{64}$/i.test(env.GATEWAY_SHARED_SECRET||''),compactCurrentCanon:true,currentSituationMaxChars:900,russianModels:heroModelsForCountry('RU',env).map(m=>m.id),
       vectorSearchConfigured:!!(env?.AI?.run&&env?.KNOWLEDGE?.query),
       quota:env?.STAGING_MODE==='true'?STAGING_QUOTAS:QUOTAS,
       diarySync:await diaryHealth(env,now())},200,origin);
@@ -199,7 +199,7 @@ export function createSankoHandler({personaLoader=async (env,message,history)=>e
       if(!persona?.approved)return response({error:'profile_not_approved'},503,origin);
       context=await contextLoader(env,day);
     }catch{return response({error:'chronicle_unavailable'},503,origin);}
-    const ip=request.headers.get('CF-Connecting-IP')||'unknown';
+    const ip=delivery?.gatewayIP||request.headers.get('CF-Connecting-IP')||'unknown';
     let accepted;
     try {accepted=await quota({db:env.GUARD_DB,day,ip,secret:env.IP_HASH_SECRET,
       limits:env.STAGING_MODE==='true'?STAGING_QUOTAS:QUOTAS,...(delivery?{deliveryId:delivery.id}:{})});}
