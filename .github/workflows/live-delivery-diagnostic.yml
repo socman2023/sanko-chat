@@ -1,0 +1,52 @@
+name: Live hero delivery diagnostic
+on:
+  pull_request:
+    branches: [main]
+    paths: ['.github/workflows/live-delivery-diagnostic.yml']
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Probe both public Workers
+        env:
+          PYTHONUNBUFFERED: '1'
+        run: |
+          python3 - <<'PY'
+          import urllib.request, urllib.error, json, uuid, secrets, time
+          def call(base,route,body):
+              req=urllib.request.Request(base+route,data=json.dumps(body).encode(),headers={'Content-Type':'application/json','Origin':'https://socman2023.github.io'},method='POST')
+              try:
+                  with urllib.request.urlopen(req,timeout=120) as r: code=r.status; raw=r.read()
+              except urllib.error.HTTPError as e: code=e.code; raw=e.read()
+              try: return code,json.loads(raw)
+              except Exception: return code,{'non_json':True}
+          failed=False
+          for hero in ('oleshka','sanko'):
+              try:
+                  base=f'https://{hero}-chat-api.boysinger2008.workers.dev/api/chat'
+                  cred={'conversationId':str(uuid.uuid4()),'deliveryKey':secrets.token_hex(32)}
+                  code,pre=call(base,'/result',cred)
+                  print(hero,'before',code,pre.get('delivery'),pre.get('error'))
+                  if code!=404 or pre.get('delivery')!='not_found':
+                      failed=True; continue
+                  question='Привет! Как тебя зовут и кто твой ближайший друг? Ответь коротко.'
+                  body={**cred,'message':question,'history':[],'focusDate':'','openingGreeting':'','greetingId':0,'vkLaunch':''}
+                  code,result=call(base,'/submit',body)
+                  print(hero,'submit',code,result.get('delivery'),result.get('error'),result.get('model'),repr(result.get('reply','')))
+                  for _ in range(8):
+                      if code!=202: break
+                      time.sleep(3); code,result=call(base,'/result',cred)
+                  c2,r2=call(base,'/result',cred)
+                  c3,r3=call(base,'/submit',body)
+                  c4,r4=call(base,'/ack',cred)
+                  c5,r5=call(base,'/result',cred)
+                  same=bool(result.get('reply')) and all(r.get('reply')==result.get('reply') for r in (r2,r3,r5))
+                  print(hero,'result',c2,'replay',c3,'ack',c4,'after_ack',c5,'identical',same)
+                  failed |= not (code==c2==c3==c5==200 and c4==200 and same)
+              except Exception as e:
+                  print(hero,type(e).__name__,str(e)); failed=True
+          if failed: raise SystemExit(1)
+          PY
