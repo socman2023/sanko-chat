@@ -338,13 +338,10 @@
     }
     function scheduleRecovery(){
       if(!pendingDelivery)return;
-      if(recoveryRounds<2){
-        recoveryRounds++;
-        clearTimeout(recoveryTimer);
-        recoveryTimer=setTimeout(()=>{recoveryTimer=0;if(pendingDelivery&&!busy)void deliverPending('recover');},5000*recoveryRounds);
-      }else{error(FAILURE_NOTICE);}
+      clearTimeout(recoveryTimer);recoveryTimer=0;
+      error(FAILURE_NOTICE);
     }
-    window.addEventListener('online',()=>{if(pendingDelivery&&!busy){recoveryRounds=0;void deliverPending('recover');}});
+    window.addEventListener('online',()=>{if(pendingDelivery&&!busy&&recoveryRounds===0){recoveryRounds=1;void deliverPending('recover');}});
     retryDelivery.addEventListener('click',()=>{recoveryRounds=0;void deliverPending(pendingDelivery?.notFound?'submit':'recover');});
   input.addEventListener('input', resize);
   input.addEventListener('keydown', event => {
