@@ -10,7 +10,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 4
     steps:
-      - name: Public HTTP probes in Russia and Lithuania
+      - name: Public HTTP probes on Russian consumer ISP networks
         run: |
           python3 -u - <<'PY'
           import json,urllib.request,urllib.error,time
@@ -24,7 +24,7 @@ jobs:
           jobs=[]
           for hero in ('oleshka','sanko'):
               for method,path in [('GET','/' if hero=='oleshka' else '/health'),('OPTIONS','/api/chat/submit')]:
-                  data={'type':'http','target':hero+'-chat-api.boysinger2008.workers.dev','locations':[{'country':'RU'},{'country':'LT'}],'limit':4,'measurementOptions':{'protocol':'HTTPS','request':{'method':method,'path':path,'headers':{'Origin':'https://socman2023.github.io','Access-Control-Request-Method':'POST','Access-Control-Request-Headers':'content-type'}}}}
+                  data={'type':'http','target':hero+'-chat-api.boysinger2008.workers.dev','locations':[{'magic':'Russia+eyeball-network'}],'limit':5,'measurementOptions':{'protocol':'HTTPS','request':{'method':method,'path':path,'headers':{'Origin':'https://socman2023.github.io','Access-Control-Request-Method':'POST','Access-Control-Request-Headers':'content-type'}}}}
                   out=req(base,data);print('created',hero,method,out)
                   if out.get('id'):jobs.append((hero,method,out['id']))
           for hero,method,id in jobs:
