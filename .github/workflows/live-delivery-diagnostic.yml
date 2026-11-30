@@ -1,4 +1,4 @@
-name: Yandex gateway 0.2.0 closed pilot verification
+name: Live Oleshka gateway pilot deployment
 on:
   pull_request:
     branches: [main]
@@ -8,26 +8,29 @@ permissions:
 jobs:
   verify:
     runs-on: ubuntu-latest
-    timeout-minutes: 3
+    timeout-minutes: 4
     steps:
-      - name: Verify live gateway health and closed access without model calls
+      - name: Install Chromium
         run: |
-          python3 -u - <<'PY'
-          import json, urllib.request, urllib.error
-          url='https://functions.yandexcloud.net/d4e4ji6pi9fu9i41ma0a'
-          def call(suffix='',body=None):
-              req=urllib.request.Request(url+suffix,data=json.dumps(body).encode() if body is not None else None,headers={'Content-Type':'text/plain;charset=UTF-8','Origin':'https://socman2023.github.io'})
-              try:
-                  with urllib.request.urlopen(req,timeout=12) as res:return res.status,json.load(res)
-              except urllib.error.HTTPError as e:return e.code,json.loads(e.read())
-          code,h=call()
-          print('GATEWAY HEALTH',code,h)
-          assert code==200 and h['version']=='0.2.0-pilot'
-          assert h['httpContextVerified'] and h['sourceIpAvailable'] and h['pilotConfigured']
-          code,h=call('?probe=oleshka')
-          print('PUBLIC PROBE',code,h)
-          assert code==403 and h['error']=='public_probe_disabled'
-          code,h=call(body={'hero':'oleshka','op':'gateway-check'})
-          print('UNAUTHENTICATED CHECK',code,h)
-          assert code==403 and h['error']=='pilot_access_denied'
-          PY
+          npm install --no-audit --no-fund playwright
+          npx playwright install chromium
+      - name: Verify live Worker and unsigned routes
+        run: |
+          node --input-type=module <<'JS'
+          import {chromium} from 'playwright';
+          const browser=await chromium.launch({headless:true});
+          const page=await browser.newPage();
+          try{
+            const url='https://oleshka-chat-api.boysinger2008.workers.dev';
+            await page.goto(url+'/',{timeout:25000});
+            const data=await page.evaluate(async url=>{
+              const out=[];
+              for(const [path,body] of [['/',null],['/api/chat/gateway-check',{}],['/api/chat/gateway-submit',{}],['/api/chat/gateway-result',{}]]){
+                try{const r=await fetch(url+path,body===null?{}:{method:'POST',headers:{'Content-Type':'text/plain;charset=UTF-8'},body:JSON.stringify(body)});out.push({path,status:r.status,data:await r.json()});}catch(e){out.push({path,error:String(e)});}
+              }
+              return out;
+            },url);
+            for(const x of data)console.log('LIVE',JSON.stringify(x));
+            if(!data[0]?.data?.gatewayConfigured||data[0].data.gatewayProtocol!==1||data.slice(1).some(x=>x.status!==403))process.exitCode=1;
+          }finally{await browser.close();}
+          JS
