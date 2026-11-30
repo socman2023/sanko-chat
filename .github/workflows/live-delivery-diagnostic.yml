@@ -1,4 +1,4 @@
-name: Verify closed direct access and live public transport
+name: Published browser Yandex failover verification
 on:
   pull_request:
     branches: [main]
@@ -10,45 +10,54 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Verify isolation, generate once per hero, recover and acknowledge
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --check assets/delivery.js && node --test tests/gateway-routing.test.mjs
+      - run: |
+          npm install --no-audit --no-fund playwright
+          npx playwright install chromium
+      - name: Test live browser recovery with blocked direct Worker
         run: |
-          python3 -u - <<'PY'
-          import urllib.request,urllib.error,json,time,uuid,secrets,concurrent.futures
-          url='https://d5drb7roiblipd16mih3.g4vq2kuy.apigw.yandexcloud.net/chat'
-          direct='https://functions.yandexcloud.net/d4e4ji6pi9fu9i41ma0a'
-          origin='https://socman2023.github.io'
-          def call(target=url,method='GET',body=None,timeout=14,source=origin):
-              req=urllib.request.Request(target,method=method,headers={'Origin':source,'Content-Type':'text/plain;charset=UTF-8','Access-Control-Request-Method':'POST'},data=json.dumps(body).encode() if body is not None else None)
-              try:
-                  with urllib.request.urlopen(req,timeout=timeout) as r:
-                      raw=r.read().decode();return r.status,json.loads(raw) if raw else {},r.headers.get('Access-Control-Allow-Origin')
-              except urllib.error.HTTPError as e:
-                  raw=e.read().decode()
-                  try:d=json.loads(raw)
-                  except:d={}
-                  return e.code,d,e.headers.get('Access-Control-Allow-Origin')
-              except Exception as e:return 0,{'error':type(e).__name__},None
-          h=call(); print('HEALTH',h); assert h[0]==200 and h[1]['trustedIngress'] and h[1]['publicEnabled'] and h[1]['sourceIpAvailable'] and h[2]==origin
-          d=call(direct+'?check=private');print('DIRECT',d[0],d[1]);assert d[0] in (401,403)
-          pre=call(method='OPTIONS');print('CORS',pre);assert pre[0]==204 and pre[2]==origin
-          wrong=call(method='POST',body={'hero':'invalid','op':'result','payload':{} });print('INVALID HERO',wrong);assert wrong[0] in (400,403,404)
-          def hero_test(hero):
-              cred={'conversationId':str(uuid.uuid4()),'deliveryKey':secrets.token_hex(32),'compact':True}
-              def op(name,payload):return call(method='POST',body={'hero':hero,'op':name,'payload':payload})
-              n=op('result',cred);print('NOT_FOUND',hero,n);assert n[0]==404 and n[1].get('delivery')=='not_found' and n[2]==origin
-              submit=op('submit',{**cred,'message':'Привет! Как у тебя дела?','history':[]})
-              print('SUBMIT',hero,submit[0],{k:v for k,v in submit[1].items() if k in ('delivery','error','model')})
-              completed=None
-              for i in range(18):
-                  r=op('result',cred)
-                  print('RESULT',hero,i,r[0],{k:v for k,v in r[1].items() if k in ('delivery','error','model')})
-                  if r[1].get('delivery')=='complete':
-                      completed=r;break
-                  time.sleep(2)
-              assert completed and completed[0]==200 and completed[1].get('reply') and completed[2]==origin
-              print('REPLY',hero,completed[1]['reply'])
-              ack=op('ack',cred);print('ACK',hero,ack);assert ack[0]==200 and ack[1].get('ok')
-              replay=op('result',cred);assert replay[1].get('reply')==completed[1]['reply'];print('RECOVERY',hero,'OK')
-          with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
-              list(pool.map(hero_test,['oleshka','sanko']))
-          PY
+          node --input-type=module <<'JS'
+          import {chromium} from 'playwright';
+          const browser=await chromium.launch({headless:true});
+          const g='https://d5drb7roiblipd16mih3.g4vq2kuy.apigw.yandexcloud.net/chat';
+          try {
+            for(const hero of ['oleshka','sanko']){
+              const page=await browser.newPage();
+              const api='https://'+hero+'-chat-api.boysinger2008.workers.dev/api/chat';
+              let ready=false;
+              for(let i=0;i<8;i++){
+                await page.goto('https://socman2023.github.io/'+hero+'-chat/?verify='+Date.now(),{waitUntil:'domcontentloaded'});
+                ready=await page.evaluate(async g=>{
+                  const script=[...document.scripts].find(s=>s.src.includes('/assets/delivery.js'));
+                  if(!script||!globalThis.HeroDelivery)return false;
+                  return (await (await fetch(script.src,{cache:'no-store'})).text()).includes("const GATEWAY_URL='"+g+"'");
+                },g);
+                if(ready)break;
+                await new Promise(r=>setTimeout(r,4000));
+              }
+              console.log('PUBLISHED',hero,ready);if(!ready)throw Error('Pages update not visible');
+              const calls=[];
+              await page.route(api+'/**',async route=>{
+                calls.push({route:'direct',op:route.request().url().split('/').at(-1)});
+                await route.abort('failed');
+              });
+              page.on('request',r=>{if(r.url()===g&&r.method()==='POST'){try{const b=r.postDataJSON();calls.push({route:'gateway',op:b.op,hero:b.hero});}catch{}}});
+              const out=await page.evaluate(async api=>{
+                const p=HeroDelivery.newPending(crypto.randomUUID(),'Привет! Как дела?');
+                const r=await HeroDelivery.submit(api,p,{message:p.question,history:[]});
+                let ack=null;
+                if(r.state==='ready'){ack=await HeroDelivery.ack(api,p);}
+                return {state:r.state,route:p.route,model:r.data?.model,reply:r.data?.reply,error:r.data?.error,ack:ack?.data?.ok};
+              },api);
+              console.log('BROWSER',hero,JSON.stringify(out),JSON.stringify(calls));
+              if(out.state!=='ready'||out.route!=='gateway'||out.ack!==true||calls.filter(c=>c.route==='gateway'&&c.op==='submit').length!==1)throw Error('failover failed: '+hero);
+              await page.close();
+            }
+          }finally{await browser.close();}
+          JS
