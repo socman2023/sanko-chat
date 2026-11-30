@@ -12,7 +12,7 @@ const json=(data,status=200)=>Response.json(data,{status});
 function setup(fetcher,{enabled=true}={}){
  const calls=[],storage=new Map();
  const sandbox={URL,AbortController,crypto:webcrypto,setTimeout:(fn,ms)=>setTimeout(fn,ms<=2500?0:ms),clearTimeout,localStorage:{getItem:k=>storage.get(k)||null,setItem:(k,v)=>storage.set(k,v)},fetch:async(url,opts)=>{const body=JSON.parse(opts.body);const via=url===gateway;const op=via?body.op:url.split('/').at(-1);calls.push({via,op,body:via?body.payload:body,hero:via?body.hero:null,url});return fetcher(calls.at(-1),opts);}};
- vm.runInNewContext(enabled?source.replace("const GATEWAY_URL=''","const GATEWAY_URL='"+gateway+"'"):source,sandbox);
+ vm.runInNewContext(source.replace(/const GATEWAY_URL='[^']*'/,"const GATEWAY_URL='"+(enabled?gateway:'')+"'"),sandbox);
  return {delivery:sandbox.HeroDelivery,calls};
 }
 for(const hero of ['oleshka','sanko']){
