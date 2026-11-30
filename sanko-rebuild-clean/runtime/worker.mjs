@@ -121,7 +121,18 @@ async function loadContext(env,today){
   }
   const context=buildCurrentContext({today,posts:snapshot.posts,approvedClaims:claims,
     sourceReadComplete:true,maxSourcePosts:6});
-  context.compactSituation=await compactSankoSituation(env,context.sourcePosts);
+  // Only approved public originals may enter the cached situation. On a
+  // long gap in diary publication keep the last known source, not a fictional
+  // return to the Academy. D1 remains strictly read-only here.
+  const approvedIds=new Set(snapshot.posts.filter(p=>p.category==='approved').map(p=>p.postId));
+  let compactPosts=context.sourcePosts.filter(p=>approvedIds.has(p.postId));
+  if(!compactPosts.some(p=>/(?:Санко|Санка|Санке|Санку|Санком|Сань Ко)/iu.test(p.fullSourceText||''))){
+    try{const rows=await env.DIARY_DB.prepare("SELECT post_id,source_text,source_sha256,published_day_msk FROM oleshka_vk_diary WHERE owner_id=? AND category='approved' AND classifier_reason='vk_auto_original' AND published_day_msk<=? ORDER BY published_at DESC,post_id DESC LIMIT 10").bind(OLESHKA_VK_ID,today).all();
+      compactPosts=(rows.results||[]).map(p=>({postId:p.post_id,fullSourceText:p.source_text,textSha256:p.source_sha256,publishedDay:p.published_day_msk}));
+    }catch{}
+  }
+  context.compactSituation=await compactSankoSituation(env,compactPosts);
+  if(!context.lastKnownPublicationDay&&compactPosts[0])context.lastKnownPublicationDay=compactPosts[0].publishedDay;
   return context;
 }
 
