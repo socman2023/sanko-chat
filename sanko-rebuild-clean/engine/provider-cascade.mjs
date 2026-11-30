@@ -4,7 +4,6 @@ export const HERO_MODELS=Object.freeze([
   {provider:'gemini',id:'gemini-3.1-flash-lite',timeoutMs:8000},
   {provider:'gemini',id:'gemini-3.6-flash',timeoutMs:7000},
   {provider:'gemini',id:'gemini-3.8-flash',timeoutMs:7000},
-  {provider:'cloudflare',id:'@cf/zai-org/glm-4.7-flash',timeoutMs:8000},
   {provider:'cloudflare',id:'@cf/qwen/qwen3.8-27b',timeoutMs:8000}
 ].map(Object.freeze));
 // Country is determined by the trusted Cloudflare edge, never by client JSON.
