@@ -1,4 +1,4 @@
-name: Sanko v2 — live canon gate
+name: Sanko current production delivery gate
 on:
   push:
     branches:
@@ -15,6 +15,5 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
-      - name: Check actual Worker version, fresh diary and source correctness
-        run: |
-          node quality/v2-live-canon-check.mjs
+      - name: Check current Worker and one live idempotent chat
+        run: node quality/live-delivery-check.mjs

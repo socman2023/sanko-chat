@@ -5,7 +5,7 @@ import { runInNewContext } from "node:vm";
 import { webcrypto } from "node:crypto";
 
 const read=path=>readFileSync(new URL("../"+path,import.meta.url),"utf8");
-const html=read("index.html"),app=read("assets/app.js"),css=read("assets/styles.css");
+const html=read("index.html"),app=read("assets/app.js"),css=read("assets/styles.css"),delivery=read("assets/delivery.js");
 
 function mount(search="",opts={}) {
  const classes=new Set(),styles=new Map(),calls=[],sessionCalls=[],chatCalls=[],listeners=[];
@@ -16,6 +16,7 @@ function mount(search="",opts={}) {
    disabled:false, hidden:true,
    addEventListener(name,fn) {this.handlers??={};this.handlers[name]=fn;},
    append(...items){this.children.push(...items);},
+   after(...items){this.afterNodes=items;},
    replaceChildren(){this.children=[];},
    remove(){this.removed=true;},
    focus(){this.focused=true;},
@@ -62,7 +63,8 @@ function mount(search="",opts={}) {
   removeItem:key=>storage.delete(key)
  };
  const fetch=async(url,options)=>{
-  if(String(url).endsWith("/api/chat")) {
+  if(String(url).endsWith("/api/chat/ack"))return {ok:true,status:200,json:async()=>({ok:true})};
+  if(String(url).endsWith("/api/chat/submit")) {
    chatCalls.push({url,options});
    return {ok:true,status:200,json:async()=>({
     reply:"Шо нового? Да вот делами занимаемся.",
@@ -73,7 +75,7 @@ function mount(search="",opts={}) {
   sessionCalls.push({url,options});
   return sessionResponse();
  };
- runInNewContext(app,{window,document,localStorage,fetch,URL,URLSearchParams,
+ runInNewContext(delivery+"\n"+app,{window,document,localStorage,fetch,URL,URLSearchParams,
   crypto:webcrypto,Uint32Array,Uint8Array,AbortController,setTimeout,clearTimeout,
   console},{filename:"assets/app.js",timeout:1000});
  return {classes,styles,calls,sessionCalls,chatCalls,elements,el,window,viewportListeners,listeners};

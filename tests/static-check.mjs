@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 const read = path => readFileSync(new URL('../'+path,import.meta.url),'utf8');
 const html=read('index.html'), app=read('assets/app.js');
+const delivery=read('assets/delivery.js');
 const config=read('assets/config.js'), worker=read('worker/src/index.js');
 const wrangler=read('wrangler.toml');
 assert(html.includes('./assets/config.js') && html.includes('./assets/app.js'));
@@ -25,16 +26,15 @@ assert(app.includes("'Здрав будь. Шо у тебя нового?'"),
 
 assert(app.includes("body.textContent = text"));
 
-assert(app.includes("const data = await response.json().catch(() => null)"),
-  'Cloudflare HTML errors must not leak as JSON parsing exceptions');
-assert(app.includes("m.role === 'user' || m.role === 'model')"),
-  'Only real conversation turns may reach Gemini');
-assert(app.includes("conversation.push({role:'notice',text})"),
-  'Service notices must be stored separately from dialogue');
-assert(app.includes("data?.error === 'quota_exhausted'"),
-  'Own daily/monthly limits must use server-confirmed 429 only');
-assert(app.includes("addNotice(FAILURE_NOTICE)"),
-  'Network and non-JSON failures require Sanko fallback speech');
+assert(delivery.includes("data=await r.json()")&&delivery.includes("invalid_response"),
+  'HTML and invalid JSON are handled in shared delivery client');
+assert(app.includes("!m.deliveryFailed"),'Only confirmed turns reach Gemini');
+assert(app.includes("conversation.push({role:'notice',text})"));
+assert(app.includes("pendingDelivery=HeroDelivery.newPending(conversationId,question)"));
+assert(app.includes("HeroDelivery.recover(API,p,{onPhase})"));
+assert(delivery.includes("quota_exhausted"));
+assert(!app.includes("userNode.remove()"));
+assert(app.includes("HeroDelivery.ack(API,p)"));
 
 assert(!app.includes('innerHTML'));
 assert(worker.includes('env.CURRENT_CONTEXT') && worker.includes('env.KNOWLEDGE'));
