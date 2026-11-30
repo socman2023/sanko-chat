@@ -1,0 +1,24 @@
+name: Verify reliable chat delivery
+on:
+  push:
+    branches: [fix/reliable-delivery-20261130]
+    paths: ['sanko-rebuild-clean/**','assets/**','index.html','.github/workflows/reliable-delivery.yml']
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: |
+          npm --prefix sanko-rebuild-clean test
+          node --test sanko-rebuild-clean/runtime/tests/delivery.test.mjs
+          node --check assets/delivery.js
+          node --check assets/app.js
+      - run: |
+          npm install --prefix sanko-rebuild-clean --no-save --no-package-lock wrangler@4
+          npx --yes --prefix sanko-rebuild-clean wrangler deploy --config wrangler.toml --dry-run --outdir /tmp/heroes-bundle
