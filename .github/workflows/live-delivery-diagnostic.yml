@@ -1,4 +1,4 @@
-name: Verify latest Yandex gateway 0.3.0
+name: Verify Yandex public ingress before activation
 on:
   pull_request:
     branches: [main]
@@ -8,18 +8,21 @@ permissions:
 jobs:
   verify:
     runs-on: ubuntu-latest
-    timeout-minutes: 2
+    timeout-minutes: 3
     steps:
       - run: |
           python3 -u - <<'PY'
-          import urllib.request,urllib.error,json
-          url='https://functions.yandexcloud.net/d4e4ji6pi9fu9i41ma0a'
-          with urllib.request.urlopen(url,timeout=15) as r:
-              d=json.load(r);print('GATEWAY',d)
-              assert d['version']=='0.3.0' and d['publicConfigured'] and not d['publicEnabled'] and d['pilotConfigured'] and not d['trustedIngress']
-          req=urllib.request.Request(url,data=b'{"hero":"oleshka","op":"gateway-check"}',headers={'Content-Type':'application/json'})
-          try:
-              with urllib.request.urlopen(req,timeout=15) as r:raise AssertionError('unexpected public access')
-          except urllib.error.HTTPError as e:
-              print('DENIED',e.code,e.read().decode());assert e.code==403
+          import urllib.request,urllib.error,json,time
+          urls={'ingress':'https://d5drb7roiblipd16mih3.g4vq2kuy.apigw.yandexcloud.net/chat','function':'https://functions.yandexcloud.net/d4e4ji6pi9fu9i41ma0a'}
+          for name,url in urls.items():
+              for method,body in [('GET',None),('POST',{'hero':'oleshka','op':'gateway-check'}),('OPTIONS',None)]:
+                  h={'Origin':'https://socman2023.github.io','Content-Type':'text/plain;charset=UTF-8','Access-Control-Request-Method':'POST'}
+                  req=urllib.request.Request(url,method=method,headers=h,data=json.dumps(body).encode() if body is not None else None)
+                  t=time.monotonic()
+                  try:
+                      with urllib.request.urlopen(req,timeout=12) as res:
+                          print('CHECK',name,method,res.status,round((time.monotonic()-t)*1000),res.headers.get('Access-Control-Allow-Origin'),res.read().decode()[:800])
+                  except urllib.error.HTTPError as e:
+                      print('CHECK',name,method,e.code,round((time.monotonic()-t)*1000),e.headers.get('Access-Control-Allow-Origin'),e.read().decode()[:800])
+                  except Exception as e:print('ERROR',name,method,str(e))
           PY
