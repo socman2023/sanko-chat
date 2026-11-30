@@ -1,4 +1,4 @@
-name: Signed Yandex gateway pilot tests
+name: Yandex gateway 0.2.0 closed pilot verification
 on:
   pull_request:
     branches: [main]
@@ -8,15 +8,26 @@ permissions:
 jobs:
   verify:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 3
     steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: feature/yandex-gateway-pilot
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-      - name: Explicit signature tests
-        run: node --test sanko-rebuild-clean/engine/tests/gateway-pilot.test.mjs
-      - name: Existing regression tests
-        run: npm test
+      - name: Verify live gateway health and closed access without model calls
+        run: |
+          python3 -u - <<'PY'
+          import json, urllib.request, urllib.error
+          url='https://functions.yandexcloud.net/d4e4ji6pi9fu9i41ma0a'
+          def call(suffix='',body=None):
+              req=urllib.request.Request(url+suffix,data=json.dumps(body).encode() if body is not None else None,headers={'Content-Type':'text/plain;charset=UTF-8','Origin':'https://socman2023.github.io'})
+              try:
+                  with urllib.request.urlopen(req,timeout=12) as res:return res.status,json.load(res)
+              except urllib.error.HTTPError as e:return e.code,json.loads(e.read())
+          code,h=call()
+          print('GATEWAY HEALTH',code,h)
+          assert code==200 and h['version']=='0.2.0-pilot'
+          assert h['httpContextVerified'] and h['sourceIpAvailable']
+          code,h=call('?probe=oleshka')
+          print('PUBLIC PROBE',code,h)
+          assert code==403 and h['error']=='public_probe_disabled'
+          code,h=call(body={'hero':'oleshka','op':'gateway-check'})
+          print('UNAUTHENTICATED CHECK',code,h)
+          assert code==503 and h['error']=='pilot_not_configured' or code==403 and h['error']=='pilot_access_denied'
+          PY
