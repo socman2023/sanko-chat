@@ -1,4 +1,4 @@
-name: Live 3.9.9 compact delivery verification
+name: Russian network reachability
 on:
   pull_request:
     branches: [main]
@@ -8,68 +8,31 @@ permissions:
 jobs:
   verify:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 4
     steps:
-      - name: Install Chromium
+      - name: Public HTTP probes in Russia and Lithuania
         run: |
-          npm install --no-audit --no-fund playwright
-          npx playwright install chromium
-      - name: Verify published code and parallel retrieval on live servers
-        run: |
-          node --input-type=module <<'JS'
-          import {chromium} from 'playwright';
-          import {randomUUID,randomBytes} from 'node:crypto';
-          import assert from 'node:assert/strict';
-          const browser=await chromium.launch();
-          let failed=false;
-          for(const hero of ['oleshka','sanko']){
-            const context=await browser.newContext();
-            const page=await context.newPage();
-            try{
-              const api='https://'+hero+'-chat-api.boysinger2008.workers.dev';
-              const health=await page.goto(api+(hero==='sanko'?'/health':'/'),{timeout:25000});
-              const h=JSON.parse(await page.locator('body').innerText());
-              console.log(hero,'health',health.status(),JSON.stringify(h));
-              assert.equal(health.status(),200);
-              if(hero==='oleshka')assert.equal(h.version,'3.9.9');
-              assert.deepEqual(h.russianModels,['@cf/qwen/qwen3.8-27b']);
-              assert(!h.modelCascade.some(x=>/glm/i.test(x.model)));
-              await page.goto('https://socman2023.github.io/'+hero+'-chat/?check=399',{waitUntil:'domcontentloaded'});
-              await page.waitForFunction(()=>!!window.HeroDelivery);
-              const result=await page.evaluate(async(api)=>{
-                const real=window.fetch.bind(window);
-                const calls=[];
-                // Submit reaches the REAL Worker; hold its HTTP response from the
-                // client so recovery must obtain the stored answer independently.
-                window.fetch=async (url,opts)=>{
-                  if(!String(url).startsWith(api+'/api/chat/'))return real(url,opts);
-                  const name=String(url).split('/').pop();calls.push(name);
-                  if(name==='submit'){
-                    const forwarded={...opts};delete forwarded.signal;
-                    const response=await real(url,forwarded);
-                    await response.text();
-                    return new Promise((resolve,reject)=>{
-                      if(opts.signal.aborted)reject(new DOMException('Aborted','AbortError'));
-                      else opts.signal.addEventListener('abort',()=>reject(new DOMException('Aborted','AbortError')),{once:true});
-                    });
-                  }
-                  return real(url,opts);
-                };
-                const p=HeroDelivery.newPending(crypto.randomUUID(),'Привет! Кто твой ближайший друг? Ответь кратко.');
-                const start=Date.now();
-                try{
-                  const r=await HeroDelivery.submit(api+'/api/chat',p,{message:p.question,history:[],focusDate:'',greetingId:1,openingGreeting:'',vkLaunch:''});
-                  const ack=r.state==='ready'?await HeroDelivery.ack(api+'/api/chat',p):null;
-                  return {state:r.state,model:r.data?.model,reply:r.data?.reply,error:r.data?.error,ms:Date.now()-start,calls,ack:ack?.status};
-                }finally{window.fetch=real;}
-              },api);
-              console.log(hero,'delivery',JSON.stringify(result));
-              assert.equal(result.state,'ready');assert(result.reply);
-              assert.equal(result.calls.filter(x=>x==='submit').length,1);
-              assert(result.calls.includes('result'));assert.equal(result.ack,200);
-              console.log(hero,'PASS: real generation, withheld submit response, independent retrieval and ack');
-            }catch(e){failed=true;console.log(hero,'FAIL',String(e))}
-            finally{await context.close()}
-          }
-          await browser.close();if(failed)process.exitCode=1;
-          JS
+          python3 -u - <<'PY'
+          import json,urllib.request,urllib.error,time
+          base='https://api.globalping.io/v1/measurements'
+          def req(url,data=None):
+              r=urllib.request.Request(url,data=json.dumps(data).encode() if data is not None else None,headers={'Content-Type':'application/json','User-Agent':'HeroChat-network-diagnostic'})
+              try:
+                  with urllib.request.urlopen(r,timeout=20) as res:return json.load(res)
+              except urllib.error.HTTPError as e:
+                  print('HTTP',e.code,e.read().decode()[:500]);return {}
+          jobs=[]
+          for hero in ('oleshka','sanko'):
+              for method,path in [('GET','/' if hero=='oleshka' else '/health'),('OPTIONS','/api/chat/submit')]:
+                  data={'type':'http','target':hero+'-chat-api.boysinger2008.workers.dev','locations':[{'country':'RU'},{'country':'LT'}],'limit':4,'measurementOptions':{'protocol':'HTTPS','request':{'method':method,'path':path,'headers':{'Origin':'https://socman2023.github.io','Access-Control-Request-Method':'POST','Access-Control-Request-Headers':'content-type'}}}}
+                  out=req(base,data);print('created',hero,method,out)
+                  if out.get('id'):jobs.append((hero,method,out['id']))
+          for hero,method,id in jobs:
+              for i in range(12):
+                  out=req(base+'/'+id)
+                  if out.get('status')=='finished':break
+                  time.sleep(2)
+              for x in out.get('results',[]):
+                  p=x.get('probe',{});r=x.get('result',{})
+                  print(hero,method,p.get('country'),p.get('city'),p.get('network'),json.dumps({k:r.get(k) for k in ['status','statusCode','timings','rawOutput','headers']},ensure_ascii=False)[:1200])
+          PY
