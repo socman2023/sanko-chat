@@ -1,4 +1,4 @@
-name: Recheck private function and public transport
+name: Verify closed direct access and live public transport
 on:
   pull_request:
     branches: [main]
