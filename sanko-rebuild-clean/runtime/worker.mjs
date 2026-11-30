@@ -6,7 +6,7 @@ import {buildCurrentContext} from '../chronicle/current-context.mjs';
 import {readRecentD1} from '../chronicle/live-snapshot.mjs';
 import {buildPersonaInstructions} from '../engine/persona.mjs';
 import {answerAsSanko} from '../engine/conversation.mjs';
-import {HeroCascadeAdapter,heroProviderStatus} from '../engine/provider-cascade.mjs';
+import {HeroCascadeAdapter,heroProviderStatus,heroCountry,heroModelsForCountry} from '../engine/provider-cascade.mjs';
 import {admit,storeTurn,storeTokenAttempt,QUOTAS} from './guard-store.mjs';
 import {hdStart} from './delivery.mjs';
 import {readHybridEvidence} from './hybrid-knowledge.mjs';
@@ -125,7 +125,7 @@ async function loadContext(env,today){
 /** Injectable dependencies are for offline testing only; production uses bindings. */
 export function createSankoHandler({personaLoader=async (env,message,history)=>env?.STAGING_MODE==='true'?loadApprovedPersona(env):loadProductionPersona(env,message,history),
   contextLoader=loadContext,knowledgeLoader=async (env,question)=>
-    readHybridEvidence(env,question),modelFactory=env=>new HeroCascadeAdapter(env),
+    readHybridEvidence(env,question),modelFactory=(env,options)=>new HeroCascadeAdapter(env,options),
   quota=admit,saveTurn=storeTurn,saveUsage=storeTokenAttempt,
   now=()=>Date.now(),adminApi=createAdminApi(),adminUi=createAdminUiRoutes(),
   stagingMandatory=false,productionHealth=false,vkVerifier=verifyVkLaunch,
@@ -150,7 +150,7 @@ export function createSankoHandler({personaLoader=async (env,message,history)=>e
       requiresApprovedPersona:true,
       realGeminiEnabled:env?.ENABLE_REAL_MODEL==='true',
       modelCascade:heroProviderStatus(env),
-      deliveryProtocol:productionHealth?1:0,
+      deliveryProtocol:productionHealth?1:0,regionalRouting:true,russianModels:heroModelsForCountry('RU',env).map(m=>m.id),
       vectorSearchConfigured:!!(env?.AI?.run&&env?.KNOWLEDGE?.query),
       quota:env?.STAGING_MODE==='true'?STAGING_QUOTAS:QUOTAS,
       diarySync:await diaryHealth(env,now())},200,origin);
@@ -170,8 +170,9 @@ export function createSankoHandler({personaLoader=async (env,message,history)=>e
     if(request.method!=='POST'||path!=='/api/chat')return response({error:'not_found'},404,origin);
     let body;
     try {body=await parseBody(request);}catch(err){return response({error:err.message},400,origin);}
+    const country=delivery?.country||heroCountry(request),models=heroModelsForCountry(country,env);
     if(!env?.GUARD_DB?.prepare||!env?.DIARY_DB?.prepare||!env?.CURRENT_CONTEXT?.get||
-      !env?.GEMINI_API_KEY||!env?.GEMINI_MODEL||!env?.IP_HASH_SECRET)
+      !models.some(m=>heroProviderStatus(env).some(x=>x.model===m.id&&x.configured))||!env?.IP_HASH_SECRET)
       return response({error:'not_configured'},503,origin);
     // The staging Worker must not spend even one model call until the
     // owner explicitly enables the staging-only model switch.
@@ -199,9 +200,10 @@ export function createSankoHandler({personaLoader=async (env,message,history)=>e
     catch{knowledge={status:'unavailable',hits:[],vectorStatus:'unavailable',vectorHits:0};}
     const verified=await vkVerifier(body.vkLaunch,{appId:env.VK_APP_ID,
       appSecret:env.VK_APP_SECRET,now:now()});
-    const result=await answerAsSanko({model:modelFactory(env),persona,context,knowledge,
+    const result=await answerAsSanko({model:modelFactory(env,{models}),persona,context,knowledge,
       history:body.history,message:body.message,
       confirmedOleshka:verified?.userId===OLESHKA_VK_ID});
+    if(delivery)delivery.attempts=result.attempts;
     try {
       await saveTurn({db:env.GUARD_DB,requestId:accepted.requestId,
         conversationId:body.conversationId,message:body.message,
