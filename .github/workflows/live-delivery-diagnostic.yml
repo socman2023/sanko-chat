@@ -8,51 +8,57 @@ permissions:
 jobs:
   verify:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 8
     steps:
       - name: Install browser test runner
         run: |
           npm install --no-audit --no-fund playwright
           npx playwright install chromium
-      - name: Verify via actual browser
+      - name: Test silent recovery and character dialogue
         run: |
           node --input-type=module <<'JS'
           import {chromium} from 'playwright';
-          import {randomUUID,randomBytes} from 'node:crypto';
+          import assert from 'node:assert/strict';
           const browser=await chromium.launch({headless:true});
           let failed=false;
+          const forbidden=/Связь прервалась|Проверить получение ответа|повторной генерации|идентификатором|Запрос отправлен|Система/;
           for(const hero of ['oleshka','sanko']){
             const context=await browser.newContext();
             const page=await context.newPage();
+            const errors=[];page.on('pageerror',e=>errors.push(String(e)));
+            let submitted=0,recovered=0,acked=0;
+            let deliveryKey='';
+            const reply=hero==='oleshka'?'Здрав будь!':'Здрав будь, друже!';
             try{
-              const response=await page.goto('https://socman2023.github.io/'+hero+'-chat/',{waitUntil:'domcontentloaded',timeout:30000});
-              console.log(hero,'page',response?.status());
-              const base='https://'+hero+'-chat-api.boysinger2008.workers.dev/api/chat';
-              const creds={conversationId:randomUUID(),deliveryKey:randomBytes(32).toString('hex')};
-              const body={...creds,message:'Привет! Как тебя зовут и кто твой ближайший друг? Ответь коротко.',history:[],focusDate:'',openingGreeting:'',greetingId:0,vkLaunch:''};
-              const call=async(route,body)=>page.evaluate(async ({url,body})=>{
-                try{
-                  const r=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal:AbortSignal.timeout(105000)});
-                  const raw=await r.text();let data;try{data=JSON.parse(raw)}catch{data={nonJson:raw.slice(0,200)}}
-                  return {status:r.status,data};
-                }catch(e){return {status:0,data:{error:String(e)}}}
-              },{url:base+route,body});
-              const pre=await call('/result',creds);
-              console.log(hero,'before',JSON.stringify(pre));
-              if(pre.status!==404||pre.data.delivery!=='not_found'){failed=true;continue;}
-              let r=await call('/submit',body);
-              for(let i=0;i<8&&r.status===202;i++){await new Promise(r=>setTimeout(r,3000));r=await call('/result',creds)}
-              console.log(hero,'submit',r.status,r.data.delivery,r.data.error,r.data.model,JSON.stringify(r.data.reply));
-              if(r.status!==200||!r.data.reply){failed=true;continue}
-              const recover=await call('/result',creds);
-              const replay=await call('/submit',body);
-              const ack=await call('/ack',creds);
-              const after=await call('/result',creds);
-              const identical=[recover,replay,after].every(x=>x.status===200&&x.data.reply===r.data.reply);
-              console.log(hero,'recover',recover.status,'replay',replay.status,'ack',ack.status,JSON.stringify(ack.data),'after',after.status,'identical',identical);
-              if(!identical||!([200,204].includes(ack.status)))failed=true;
-            }catch(e){console.log(hero,String(e));failed=true}
-            finally{await context.close()}
+              await page.route('https://'+hero+'-chat-api.boysinger2008.workers.dev/api/chat/**',async route=>{
+                const req=route.request(),url=req.url();
+                const headers={'access-control-allow-origin':'*','content-type':'application/json','access-control-allow-methods':'POST, OPTIONS','access-control-allow-headers':'content-type'};
+                if(req.method()==='OPTIONS')return route.fulfill({status:204,headers});
+                const data=req.postDataJSON();
+                if(url.endsWith('/submit')){submitted++;deliveryKey=data.deliveryKey;return route.abort('failed');}
+                assert.equal(data.deliveryKey,deliveryKey);
+                if(url.endsWith('/result')){
+                  recovered++;
+                  await new Promise(r=>setTimeout(r,500));
+                  return route.fulfill({status:200,headers,body:JSON.stringify({reply,delivery:'complete'})});
+                }
+                if(url.endsWith('/ack')){acked++;return route.fulfill({status:200,headers,body:'{"ok":true}'});}
+                return route.continue();
+              });
+              await page.goto('https://socman2023.github.io/'+hero+'-chat/?testquiet=20261130c',{waitUntil:'domcontentloaded'});
+              const input=page.locator('textarea').first();
+              await input.fill('Привет!');
+              await page.locator('#send').click();
+              await page.waitForFunction(()=>!!document.querySelector('[role=status]')?.textContent.includes('…'),{},{timeout:10000});
+              assert(!forbidden.test(await page.locator('body').innerText()));
+              await page.waitForFunction(reply=>[...document.querySelectorAll('.bubble')].some(x=>x.textContent===reply),reply,{timeout:15000});
+              await page.waitForTimeout(500);
+              assert.equal(submitted,1);assert.equal(recovered,1);assert.equal(acked,1);
+              assert(!forbidden.test(await page.locator('body').innerText()));
+              assert.equal(errors.length,0,errors.join(';'));
+              console.log(hero,'PASS: interrupted submit, silent recovery, identical key, one submit, ack, no technical notices');
+            }catch(e){failed=true;console.log(hero,'FAIL',String(e),'page errors',errors);console.log((await page.locator('body').innerText().catch(()=>'' )).slice(-1000));}
+            finally{await context.close();}
           }
           await browser.close();
           if(failed)process.exitCode=1;
