@@ -8,6 +8,7 @@ import {buildPersonaInstructions} from '../engine/persona.mjs';
 import {answerAsSanko} from '../engine/conversation.mjs';
 import {HeroCascadeAdapter,heroProviderStatus} from '../engine/provider-cascade.mjs';
 import {admit,storeTurn,storeTokenAttempt,QUOTAS} from './guard-store.mjs';
+import {hdStart} from './delivery.mjs';
 import {readHybridEvidence} from './hybrid-knowledge.mjs';
 import {createAdminApi} from './admin-api.mjs';
 import {loadProductionPersona} from './production-persona.mjs';
@@ -129,7 +130,7 @@ export function createSankoHandler({personaLoader=async (env,message,history)=>e
   now=()=>Date.now(),adminApi=createAdminApi(),adminUi=createAdminUiRoutes(),
   stagingMandatory=false,productionHealth=false,vkVerifier=verifyVkLaunch,
   vkRole=recognizeVkVisitor}={}){
-  return {async fetch(request,env){
+  return {async fetch(request,env,_ctx,delivery=null){
     const path=new URL(request.url).pathname,origin=request.headers.get('Origin')||'';
     // Runtime-level contract: the isolated entry must never silently run with
     // production quotas and no staging model gate if its env flag is missing.
@@ -149,6 +150,7 @@ export function createSankoHandler({personaLoader=async (env,message,history)=>e
       requiresApprovedPersona:true,
       realGeminiEnabled:env?.ENABLE_REAL_MODEL==='true',
       modelCascade:heroProviderStatus(env),
+      deliveryProtocol:productionHealth?1:0,
       vectorSearchConfigured:!!(env?.AI?.run&&env?.KNOWLEDGE?.query),
       quota:env?.STAGING_MODE==='true'?STAGING_QUOTAS:QUOTAS,
       diarySync:await diaryHealth(env,now())},200,origin);
@@ -185,10 +187,12 @@ export function createSankoHandler({personaLoader=async (env,message,history)=>e
     const ip=request.headers.get('CF-Connecting-IP')||'unknown';
     let accepted;
     try {accepted=await quota({db:env.GUARD_DB,day,ip,secret:env.IP_HASH_SECRET,
-      limits:env.STAGING_MODE==='true'?STAGING_QUOTAS:QUOTAS});}
+      limits:env.STAGING_MODE==='true'?STAGING_QUOTAS:QUOTAS,...(delivery?{deliveryId:delivery.id}:{})});}
     catch {return response({error:'quota_backend_unavailable'},503,origin);}
+    if(!accepted.ok&&accepted.reason==='delivery_pending')return response({delivery:'pending'},202,origin);
     if(!accepted.ok)return response({error:'quota_exhausted',
       quota:env.STAGING_MODE==='true'?STAGING_QUOTAS:QUOTAS},429,origin);
+    if(delivery){try{await hdStart(env.GUARD_DB,delivery);}catch{return response({error:'delivery_database_unavailable'},503,origin);}}
     // Admission must precede Workers AI embedding; rejected requests cannot
     // spend vector/embedding allowance.
     try{knowledge=await knowledgeLoader(env,body.message);}
@@ -199,16 +203,18 @@ export function createSankoHandler({personaLoader=async (env,message,history)=>e
       history:body.history,message:body.message,
       confirmedOleshka:verified?.userId===OLESHKA_VK_ID});
     try {
-      // Each attempted model is recorded, including failed/truncated responses.
-      const attempts=Array.isArray(result.attempts)?result.attempts:result.providerCalls>0?
-        [{model:result.model||env.GEMINI_MODEL,usage:result.usage,result:result.ok?'answered':result.error}]:[];
-      for(const attempt of attempts)await saveUsage({db:env.GUARD_DB,requestId:accepted.requestId,
-        day,model:attempt.model,usage:attempt.usage,result:attempt.result});
       await saveTurn({db:env.GUARD_DB,requestId:accepted.requestId,
         conversationId:body.conversationId,message:body.message,
         reply:result.ok?result.reply:'',model:result.ok?result.model:'',
         status:result.ok?'answered':'error'});
-    }catch{return response({error:'log_storage_failed'},503,origin);}
+    }catch{if(!delivery||!result.ok)return response({error:'log_storage_failed'},503,origin);
+      console.warn('hero_transcript_persist_failed');}
+    try{
+      const attempts=Array.isArray(result.attempts)?result.attempts:result.providerCalls>0?
+        [{model:result.model||env.GEMINI_MODEL,usage:result.usage,result:result.ok?'answered':result.error}]:[];
+      for(const attempt of attempts)await saveUsage({db:env.GUARD_DB,requestId:accepted.requestId,
+        day,model:attempt.model,usage:attempt.usage,result:attempt.result});
+    }catch{console.warn('hero_usage_persist_failed');}
     if(!result.ok)return response({error:result.error,providerCode:result.diagnostic||null},
       result.error==='response_quality_failed'?422:503,origin);
     return response({conversationId:body.conversationId,reply:result.reply,
