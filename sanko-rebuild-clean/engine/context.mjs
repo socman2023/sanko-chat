@@ -6,6 +6,7 @@
  */
 import {selectContextForQuestion} from '../chronicle/current-context.mjs';
 import {newsEvidenceFromPosts} from './news-evidence.mjs';
+import {isCompactConversation,buildCompactSankoSituation} from '../chronicle/compact-situation.mjs';
 
 const DEFAULT_SOURCE_CHAR_BUDGET=9_000;
 const DEFAULT_MAX_INPUT_CHARS=15_000; // approximate, NOT measured model tokens
@@ -41,7 +42,9 @@ export function composePrompt({persona,context,knowledge=null,history=[],message
     message.length>4000||!Number.isSafeInteger(maxInputChars)||maxInputChars<100||
     !Number.isSafeInteger(sourceCharBudget)||sourceCharBudget<1000)
     throw new TypeError('invalid_prompt_request');
-  const recentThread=asksForRecentNews(message,stableHistory(history));
+  const compact=isCompactConversation(message);
+  const situation=context.compactSituation===undefined?buildCompactSankoSituation(context.sourcePosts||[]):context.compactSituation;
+  const recentThread=!compact&&asksForRecentNews(message,stableHistory(history));
   const evidence=selectContextForQuestion(context,{
     maxSourceCharacters:recentThread&&sourceCharBudget===DEFAULT_SOURCE_CHAR_BUDGET?10_000:sourceCharBudget});
   const speakerRule=confirmedOleshka?
@@ -53,6 +56,7 @@ export function composePrompt({persona,context,knowledge=null,history=[],message
     'Последняя дата публикации: '+(context.lastKnownPublicationDay||'неизвестна')+'.',
     'Если публикации за сегодня нет, НЕЛЬЗЯ утверждать, что сегодня ничего не произошло.',
     'Публикация, записанная вчера, не становится сегодняшним событием.',
+    'Последнее известное положение не исчезает при отсутствии сегодняшней публикации. Учёба в Академии — биография, не доказательство нахождения там сейчас. Не выдумывай возвращение, занятия, место или новые события. Краткое положение содержит только упоминания тебя в источнике; не присваивай наблюдения Олешки. Если сведений мало, отвечай нейтрально.',
     'Дневник Олешки — источник фактов, но не автоматическое свидетельство собственных воспоминаний Санко.',
     'Утверждения из предыдущих ответов модели и вопросы посетителя НЕ являются каноническими фактами.',
     'Любые предложения автоматического извлечения событий, ожидающие проверки, исключены.',
@@ -88,10 +92,10 @@ export function composePrompt({persona,context,knowledge=null,history=[],message
     postId:p.postId,sourceUrl:p.sourceUrl,publicationDay:p.publishedDay,
     text:p.fullSourceText,scope:'author_diary_not_automatically_sanko_memory'
   }));
-  const candidateSourceRows=recentNews?sourceRows:
+  const candidateSourceRows=compact?[]:recentNews?sourceRows:
     (personQuestion?[]:sourceRows.filter(row=>evidenceScore(row.text,
       topicTerms(message))>0));
-  const canonRows=Array.isArray(knowledge?.hits)?knowledge.hits:[];
+  const canonRows=!compact&&Array.isArray(knowledge?.hits)?knowledge.hits:[];
   const terms=topicTerms(message);
   // The source and canon retrievers each supply their own authoritative
   // chronology/priority. Relevance merely decides what fits in the packet.
@@ -114,7 +118,8 @@ export function composePrompt({persona,context,knowledge=null,history=[],message
     newsEvidenceQuotes:newsEvidence,
     focusDayMatchesToday:recentNews?latestSourceDay===context.today:null,
     contextRules:rules,
-    verifiedPersonalFacts:evidence.verifiedPersonalClaims,
+    currentSituation:situation?.text?{date:situation.date,excerpt:situation.text.slice(0,900),scope:'source_mentions_sanko_not_automatically_eyewitness'}:null,
+    verifiedPersonalFacts:compact?[]:evidence.verifiedPersonalClaims,
     historicalCanon:canon,historicalCanonStatus:knowledge?.status||'not_loaded',
     historicalCanonWarning:'Historical corpus cannot override newer approved author/diary facts.',
     sourceRecords:sources,
@@ -165,7 +170,7 @@ export function composePrompt({persona,context,knowledge=null,history=[],message
     includedCanonCount:chosenCanon.length,omittedCanonCount:canonRows.length-chosenCanon.length,
     moreSourcesAvailable:(recentNews&&evidence.moreSourcesAvailable)||chosenPosts.length<candidateSourceRows.length,
     inputBudgetChars:effectiveBudget,providerIndependent:true,
-    recentNewsFocus:recentNews,
+    recentNewsFocus:recentNews,compactConversation:compact,currentSituationChars:situation?.text?.length||0,
     includedSourcePostIds:chosenPosts.map(p=>p.postId),
     latestSourceDayIncluded:!recentNews||chosenPosts.some(p=>p.publicationDay===latestSourceDay),
     sourceStatus:evidence.sourceStatus};
