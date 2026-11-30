@@ -29,7 +29,8 @@
   const messages = el('messages'), input = el('input'), form = el('composer');
   const send = el('send'), newButton = el('new-chat'), dialog = el('new-dialog');
   const confirmNew = el('confirm-new'), errorBox = el('error');
-  let conversation = [], conversationId = '', greetingId = 0, focusDate = '';
+  let conversation = [], conversationId = '', greetingId = 0, focusDate = '', pendingDelivery=null;
+  const retryDelivery=document.createElement('button');retryDelivery.type='button';retryDelivery.className='new-chat';retryDelivery.textContent='Проверить получение ответа';retryDelivery.hidden=true;errorBox.after(retryDelivery);
   let openingGreetingShown = '';
   let limitUntil = 0, busy = false, visitorRole = 'stranger', visitorName = '';
   let visitorIsOleshka = false; // Set only by the server after signed VK launch verification.
@@ -83,6 +84,7 @@
         /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(saved.conversationId)) {
         conversationId = saved.conversationId;
       }
+      if (HeroDelivery.valid(saved.pendingDelivery,conversationId))pendingDelivery=saved.pendingDelivery;
       if (typeof saved.focusDate === 'string') focusDate = saved.focusDate.slice(0, 10);
       if (Number.isInteger(saved.greetingId) && saved.greetingId > 0 && saved.greetingId <= GREETINGS.length) {
         greetingId = saved.greetingId;
@@ -94,7 +96,7 @@
     if (PREVIEW) return; // Test inputs never pollute real conversation history.
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify({
-        messages: conversation.slice(-MAX_SAVED), conversationId, greetingId, focusDate, limitUntil
+        messages: conversation.slice(-MAX_SAVED), conversationId, greetingId, focusDate, limitUntil,pendingDelivery
       }));
     } catch (_) {} // Private browsing: the live chat still works.
   }
@@ -107,7 +109,7 @@
     wrap.className = 'message ' + (role === 'notice' ? 'model' : role) + (pending ? ' pending' : '');
     const byline = document.createElement('div');
     byline.className = 'byline';
-    byline.textContent = role === 'user' ? 'Ты' : role === 'notice' && PREVIEW ? 'Проверка интерфейса' : 'Санко';
+    byline.textContent = role === 'user' ? 'Ты' : role === 'notice' ? (PREVIEW?'Проверка интерфейса':'Система') : 'Санко';
     const body = document.createElement('div');
     body.className = 'bubble';
     body.textContent = text; // Untrusted content is never interpreted as HTML.
@@ -133,6 +135,7 @@
       openingGreetingShown = '';
     }
     conversation.forEach(m => bubble(m.role, m.text));
+    if(pendingDelivery)bubble('user',pendingDelivery.question);
   }
   function resize() {
     input.style.height = 'auto';
@@ -147,7 +150,9 @@
   function applyLimitLock() {
     if (unlockTimer) clearTimeout(unlockTimer);
     unlockTimer = 0;
+    retryDelivery.hidden=!pendingDelivery||busy;
     if (busy) return;
+    if(pendingDelivery){input.disabled=true;send.disabled=true;return;}
     const remaining = limitUntil - Date.now();
     if (remaining > 0) {
       input.disabled = true; send.disabled = true;
@@ -285,65 +290,42 @@
     if (limitUntil > Date.now()) { error(''); return; }
     if (limitUntil) limitUntil = 0;
 
-    const history = conversation.filter(m => m.role === 'user' || m.role === 'model').slice(-MAX_CONTEXT);
-    const openingGreeting = history.length ? '' : openingGreetingShown;
-    const userNode = bubble('user', question);
-    const pending = bubble('model', 'Пишет…', true);
-    input.value = '';
-    resize();
-    setBusy(true);
-    const ctl = new AbortController();
-    const t = setTimeout(() => ctl.abort(), 75000);
-    try {
-      const response = await fetch(API, {
-        method:'POST', headers:{'Content-Type':'application/json'}, signal:ctl.signal,
-        body:JSON.stringify({message:question, history, focusDate, conversationId,
-          openingGreeting, greetingId, vkLaunch, vkFirstName, vkFirstNameUserId})
-      });
-      // A non-JSON Cloudflare error must never expose HTML or a technical message.
-      const data = await response.json().catch(() => null);
-      if (response.status === 429 && data?.error === 'quota_exhausted') {
-        pending.remove(); userNode.remove();
-        input.value = question; resize();
-        addNotice(typeof data.reply === 'string' && data.reply.trim() ?
-          data.reply : 'На сегодня разговоров у меня уже через край. Завтра продолжим.');
-        if (Number.isFinite(Number(data.retryAt)) && Number(data.retryAt) > Date.now())
-          limitUntil = Number(data.retryAt);
-        save();
-        return;
-      }
-      if (!response.ok) {
-        pending.remove(); userNode.remove();
-        input.value = question; resize();
-        const allowed = ['provider_quota','provider_busy','model_unavailable','service_unavailable',
-          'provider_region','provider_precondition','provider_invalid_request','provider_auth',
-          'response_blocked'].includes(data?.error);
-        addNotice(allowed && typeof data?.reply === 'string' && data.reply.trim() ?
-          data.reply : FAILURE_NOTICE);
-        return;
-      }
-      if (typeof data?.reply !== 'string' || !data.reply.trim()) {
-        throw new Error('empty_response');
-      }
-      pending.remove();
-      bubble('model', data.reply);
-      conversation.push({role:'user',text:question},{role:'model',text:data.reply});
-      conversation = conversation.slice(-MAX_SAVED);
-      focusDate = typeof data.knowledge?.focusDate === 'string' ? data.knowledge.focusDate : '';
-      if (typeof data.conversationId === 'string' &&
-          /^[0-9a-f-]{36}$/i.test(data.conversationId)) conversationId = data.conversationId;
-      save();
-    } catch (ex) {
-      pending.remove(); userNode.remove();
-      input.value = question; resize();
-      addNotice(FAILURE_NOTICE);
-    } finally {
-      clearTimeout(t);
-      setBusy(false);
-      applyLimitLock();
-      if (!input.disabled && refocusAfterSend()) input.focus();
-    }
+    if(pendingDelivery)return;
+    pendingDelivery=HeroDelivery.newPending(conversationId,question);
+    input.value='';resize();save();render();
+    await deliverPending('submit',true);
   });
+  async function deliverPending(mode,allowLegacy=false){
+    if(busy||!pendingDelivery||PREVIEW)return;
+    const p=pendingDelivery;
+    const history=conversation.filter(m=>(m.role==='user'||m.role==='model')&&!m.deliveryFailed).slice(-MAX_CONTEXT)
+      .map(m=>({role:m.role,text:m.text}));
+    const payload={message:p.question,history,focusDate,conversationId:p.conversationId,
+      openingGreeting:history.length?'':openingGreetingShown,greetingId,vkLaunch,vkFirstName,vkFirstNameUserId};
+    setBusy(true);retryDelivery.hidden=true;
+    const onPhase=phase=>{error(phase==='recovering'?'Связь прервалась. Проверяю, готов ли ответ…':'Запрос отправлен. Ожидаю ответ…');save();};
+    try{
+      const r=mode==='recover'?await HeroDelivery.recover(API,p,{onPhase}):
+        await HeroDelivery.submit(API,p,payload,{allowLegacy,onPhase});
+      if(r.state==='ready'){
+        conversation.push({role:'user',text:p.question},{role:'model',text:r.data.reply});
+        conversation=conversation.slice(-MAX_SAVED);
+        if(typeof r.data.knowledge?.focusDate==='string')focusDate=r.data.knowledge.focusDate;
+        pendingDelivery=null;save();render();error('');
+        if(!r.legacy)void HeroDelivery.ack(API,p);
+      }else if(r.state==='failed'){
+        conversation.push({role:'user',text:p.question,deliveryFailed:true});
+        pendingDelivery=null;
+        if(Number.isFinite(Number(r.data?.retryAt))&&Number(r.data.retryAt)>Date.now())limitUntil=Number(r.data.retryAt);
+        save();render();addNotice(HeroDelivery.errorText(r.data));
+        if(!r.legacy&&r.data?.delivery==='complete')void HeroDelivery.ack(API,p);
+      }else{
+        save();error('Ответ пока не получен. Нажми «Проверить получение ответа» — готовый ответ будет восстановлен без повторной генерации.');
+      }
+    }catch{save();error('Связь прервалась. Вопрос сохранён; можно проверить получение ответа.');}
+    finally{setBusy(false);applyLimitLock();if(!input.disabled&&refocusAfterSend())input.focus();}
+  }
+  retryDelivery.addEventListener('click',()=>void deliverPending('submit'));
   input.addEventListener('input', resize);
   input.addEventListener('keydown', event => {
     if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
@@ -352,7 +334,7 @@
     }
   });
   function clearChat() {
-    conversation = []; focusDate = ''; warnedPreview = false;
+    conversation = []; pendingDelivery=null; focusDate = ''; warnedPreview = false;
     conversationId = makeId();
     greetingId = chooseGreeting(greetingId);
     if (!PREVIEW) { try { localStorage.removeItem(STORAGE_KEY); } catch (_) {} }
@@ -362,7 +344,7 @@
   }
   newButton.addEventListener('click', () => {
     if (busy) return;
-    if (!conversation.length) { clearChat(); return; }
+    if (!conversation.length&&!pendingDelivery) { clearChat(); return; }
     if (typeof dialog.showModal === 'function') dialog.showModal();
     else if (window.confirm('Удалить прежнюю переписку и начать новый разговор?')) clearChat();
   });
@@ -378,6 +360,7 @@
     render(); resize(); save();
     applyLimitLock();
     if (!PREVIEW && IN_VK) void initVk();
+    if(pendingDelivery&&!PREVIEW)void deliverPending('recover');
   }
   input.disabled = true; send.disabled = true;
   start().catch(() => { render(); resize(); applyLimitLock(); });
