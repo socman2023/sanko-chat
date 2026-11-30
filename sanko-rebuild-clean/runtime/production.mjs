@@ -23,7 +23,7 @@ export default {
       const retention=now-30*86400;
       const accounting=now-95*86400;
       try {
-        await hdPrune(env.GUARD_DB);
+        try{await hdPrune(env.GUARD_DB);}catch{console.warn('hero_delivery_prune_failed');}
         await env.GUARD_DB.prepare('DELETE FROM chat_turns WHERE asked_at<?').bind(retention).run();
         await env.GUARD_DB.prepare('DELETE FROM chat_admissions WHERE created_at<?').bind(accounting).run();
         await env.GUARD_DB.prepare('DELETE FROM token_usage WHERE attempted_at<?').bind(accounting).run();
