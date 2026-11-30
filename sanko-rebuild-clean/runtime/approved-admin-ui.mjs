@@ -259,6 +259,8 @@ export const ADMIN_SCRIPT = String.raw`
     item.append(el("div",x.question,"bubble user"));
     if(x.reply)item.append(el("div",x.reply,"bubble model"));
     if(!x.reply)item.append(el("p","Ответ не был получен ("+x.status+")."));
+    if(x.route||x.errorCode||x.clientIssue)item.append(el("p",[x.country,x.colo,x.route,x.httpStatus?"HTTP "+x.httpStatus:"",x.errorCode,x.clientIssue].filter(Boolean).join(" · "),"hint"));
+    if(x.auditAttempts){try{for(const a of JSON.parse(x.auditAttempts))item.append(el("p",a.model+" · "+a.result+(a.status?" · HTTP "+a.status:""),"hint"));}catch{}}
     if(Array.isArray(x.attempts)&&x.attempts.length){
      item.append(el("p","Попытки Gemini (время · модель · результат · токены):","hint"));
      const list=el("ul",undefined,"attempt-list");
