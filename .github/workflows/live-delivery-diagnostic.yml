@@ -1,4 +1,4 @@
-name: Live shared gateway readiness
+name: Shared gateway 0.3.0 and configured Sanko
 on:
   pull_request:
     branches: [main]
@@ -10,6 +10,14 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 4
     steps:
+      - name: Verify configured Yandex gateway
+        run: |
+          python3 -u - <<'PY'
+          import urllib.request,urllib.error,json
+          url='https://functions.yandexcloud.net/d4e4ji6pi9fu9i41ma0a'
+          with urllib.request.urlopen(url,timeout=15) as r:
+              d=json.load(r);print('GATEWAY',d);assert d['version']=='0.3.0' and d['publicConfigured'] and not d['publicEnabled'] and d['pilotConfigured']
+          PY
       - run: |
           npm install --no-audit --no-fund playwright
           npx playwright install chromium
