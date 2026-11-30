@@ -30,7 +30,7 @@
   const send = el('send'), newButton = el('new-chat'), dialog = el('new-dialog');
   const confirmNew = el('confirm-new'), errorBox = el('error');
   let conversation = [], conversationId = '', greetingId = 0, focusDate = '', pendingDelivery=null;
-  const retryDelivery=document.createElement('button');retryDelivery.type='button';retryDelivery.className='new-chat';retryDelivery.textContent='Повторить';retryDelivery.hidden=true;errorBox.after(retryDelivery);
+  const retryDelivery=document.createElement('button');retryDelivery.type='button';retryDelivery.className='new-chat';retryDelivery.style.cssText='align-self:center;';retryDelivery.textContent='Повторить';retryDelivery.hidden=true;errorBox.after(retryDelivery);
   let recoveryTimer=0, recoveryRounds=0;
   const waiting=document.createElement('div');waiting.textContent='…';waiting.setAttribute('role','status');waiting.setAttribute('aria-label','Ожидание ответа');waiting.style.cssText='padding:8px 18px;font-size:26px;opacity:.65;';
   let openingGreetingShown = '';
@@ -132,7 +132,7 @@
     }
     conversation.forEach(m => bubble(m.role, m.text));
     if(pendingDelivery)bubble('user',pendingDelivery.question);
-    if(busy&&pendingDelivery){messages.appendChild(waiting);messages.scrollTop=messages.scrollHeight;}
+    if((busy||recoveryTimer)&&pendingDelivery){messages.appendChild(waiting);messages.scrollTop=messages.scrollHeight;}
   }
   function resize() {
     input.style.height = 'auto';
@@ -140,7 +140,7 @@
   }
   function setBusy(value) {
     busy = value;
-    if(value&&pendingDelivery){messages.appendChild(waiting);messages.scrollTop=messages.scrollHeight;}else waiting.remove();
+    if((value||recoveryTimer)&&pendingDelivery){messages.appendChild(waiting);messages.scrollTop=messages.scrollHeight;}else waiting.remove();
     newButton.disabled = value;
     input.disabled = value;
     send.disabled = value;
