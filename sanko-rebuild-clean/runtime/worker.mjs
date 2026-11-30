@@ -4,6 +4,7 @@
  */
 import {buildCurrentContext} from '../chronicle/current-context.mjs';
 import {readRecentD1} from '../chronicle/live-snapshot.mjs';
+import {compactSankoSituation,isCompactConversation} from '../chronicle/compact-situation.mjs';
 import {buildPersonaInstructions} from '../engine/persona.mjs';
 import {answerAsSanko} from '../engine/conversation.mjs';
 import {HeroCascadeAdapter,heroProviderStatus,heroCountry,heroModelsForCountry} from '../engine/provider-cascade.mjs';
@@ -118,8 +119,10 @@ async function loadContext(env,today){
     if(!Array.isArray(parsed))throw Error('invalid_approved_claims');
     claims=parsed;
   }
-  return buildCurrentContext({today,posts:snapshot.posts,approvedClaims:claims,
+  const context=buildCurrentContext({today,posts:snapshot.posts,approvedClaims:claims,
     sourceReadComplete:true,maxSourcePosts:6});
+  context.compactSituation=await compactSankoSituation(env,context.sourcePosts);
+  return context;
 }
 
 /** Injectable dependencies are for offline testing only; production uses bindings. */
@@ -150,7 +153,7 @@ export function createSankoHandler({personaLoader=async (env,message,history)=>e
       requiresApprovedPersona:true,
       realGeminiEnabled:env?.ENABLE_REAL_MODEL==='true',
       modelCascade:heroProviderStatus(env),
-      deliveryProtocol:productionHealth?1:0,regionalRouting:true,russianModels:heroModelsForCountry('RU',env).map(m=>m.id),
+      deliveryProtocol:productionHealth?1:0,regionalRouting:true,compactCurrentCanon:true,currentSituationMaxChars:900,russianModels:heroModelsForCountry('RU',env).map(m=>m.id),
       vectorSearchConfigured:!!(env?.AI?.run&&env?.KNOWLEDGE?.query),
       quota:env?.STAGING_MODE==='true'?STAGING_QUOTAS:QUOTAS,
       diarySync:await diaryHealth(env,now())},200,origin);
@@ -196,13 +199,14 @@ export function createSankoHandler({personaLoader=async (env,message,history)=>e
     if(delivery){try{await hdStart(env.GUARD_DB,delivery);}catch{return response({error:'delivery_database_unavailable'},503,origin);}}
     // Admission must precede Workers AI embedding; rejected requests cannot
     // spend vector/embedding allowance.
-    try{knowledge=await knowledgeLoader(env,body.message);}
+    try{knowledge=isCompactConversation(body.message)?{status:'small_talk_compact',hits:[],vectorStatus:'not_requested',vectorHits:0}:await knowledgeLoader(env,body.message);}
     catch{knowledge={status:'unavailable',hits:[],vectorStatus:'unavailable',vectorHits:0};}
     const verified=await vkVerifier(body.vkLaunch,{appId:env.VK_APP_ID,
       appSecret:env.VK_APP_SECRET,now:now()});
     const result=await answerAsSanko({model:modelFactory(env,{models}),persona,context,knowledge,
       history:body.history,message:body.message,
       confirmedOleshka:verified?.userId===OLESHKA_VK_ID});
+    console.info('hero_prompt_budget',JSON.stringify({smallTalk:isCompactConversation(body.message),inputChars:result.approxInputChars??null,inputTokens:result.usage?.promptTokenCount??null,situationChars:context.compactSituation?.text?.length||0}));
     if(delivery)delivery.attempts=result.attempts;
     try {
       await saveTurn({db:env.GUARD_DB,requestId:accepted.requestId,
