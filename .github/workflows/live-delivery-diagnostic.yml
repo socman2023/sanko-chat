@@ -1,4 +1,4 @@
-name: Verify Yandex public ingress before activation
+name: Live public Yandex gateway end-to-end verification
 on:
   pull_request:
     branches: [main]
@@ -8,21 +8,47 @@ permissions:
 jobs:
   verify:
     runs-on: ubuntu-latest
-    timeout-minutes: 3
+    timeout-minutes: 5
     steps:
-      - run: |
+      - name: Verify isolation, generate once per hero, recover and acknowledge
+        run: |
           python3 -u - <<'PY'
-          import urllib.request,urllib.error,json,time
-          urls={'ingress':'https://d5drb7roiblipd16mih3.g4vq2kuy.apigw.yandexcloud.net/chat','function':'https://functions.yandexcloud.net/d4e4ji6pi9fu9i41ma0a'}
-          for name,url in urls.items():
-              for method,body in [('GET',None),('POST',{'hero':'oleshka','op':'gateway-check'}),('OPTIONS',None)]:
-                  h={'Origin':'https://socman2023.github.io','Content-Type':'text/plain;charset=UTF-8','Access-Control-Request-Method':'POST'}
-                  req=urllib.request.Request(url,method=method,headers=h,data=json.dumps(body).encode() if body is not None else None)
-                  t=time.monotonic()
-                  try:
-                      with urllib.request.urlopen(req,timeout=12) as res:
-                          print('CHECK',name,method,res.status,round((time.monotonic()-t)*1000),res.headers.get('Access-Control-Allow-Origin'),res.read().decode()[:800])
-                  except urllib.error.HTTPError as e:
-                      print('CHECK',name,method,e.code,round((time.monotonic()-t)*1000),e.headers.get('Access-Control-Allow-Origin'),e.read().decode()[:800])
-                  except Exception as e:print('ERROR',name,method,str(e))
+          import urllib.request,urllib.error,json,time,uuid,secrets,concurrent.futures
+          url='https://d5drb7roiblipd16mih3.g4vq2kuy.apigw.yandexcloud.net/chat'
+          direct='https://functions.yandexcloud.net/d4e4ji6pi9fu9i41ma0a'
+          origin='https://socman2023.github.io'
+          def call(target=url,method='GET',body=None,timeout=14,source=origin):
+              req=urllib.request.Request(target,method=method,headers={'Origin':source,'Content-Type':'text/plain;charset=UTF-8','Access-Control-Request-Method':'POST'},data=json.dumps(body).encode() if body is not None else None)
+              try:
+                  with urllib.request.urlopen(req,timeout=timeout) as r:
+                      raw=r.read().decode();return r.status,json.loads(raw) if raw else {},r.headers.get('Access-Control-Allow-Origin')
+              except urllib.error.HTTPError as e:
+                  raw=e.read().decode()
+                  try:d=json.loads(raw)
+                  except:d={}
+                  return e.code,d,e.headers.get('Access-Control-Allow-Origin')
+              except Exception as e:return 0,{'error':type(e).__name__},None
+          h=call(); print('HEALTH',h); assert h[0]==200 and h[1]['trustedIngress'] and h[1]['publicEnabled'] and h[1]['sourceIpAvailable'] and h[2]==origin
+          d=call(direct);print('DIRECT',d[0]);assert d[0] in (401,403)
+          pre=call(method='OPTIONS');print('CORS',pre);assert pre[0]==204 and pre[2]==origin
+          wrong=call(method='POST',body={'hero':'invalid','op':'result','payload':{} });print('INVALID HERO',wrong);assert wrong[0] in (400,403,404)
+          def hero_test(hero):
+              cred={'conversationId':str(uuid.uuid4()),'deliveryKey':secrets.token_hex(32),'compact':True}
+              def op(name,payload):return call(method='POST',body={'hero':hero,'op':name,'payload':payload})
+              n=op('result',cred);print('NOT_FOUND',hero,n);assert n[0]==404 and n[1].get('delivery')=='not_found' and n[2]==origin
+              submit=op('submit',{**cred,'message':'Привет! Как у тебя дела?','history':[]})
+              print('SUBMIT',hero,submit[0],{k:v for k,v in submit[1].items() if k in ('delivery','error','model')})
+              completed=None
+              for i in range(18):
+                  r=op('result',cred)
+                  print('RESULT',hero,i,r[0],{k:v for k,v in r[1].items() if k in ('delivery','error','model')})
+                  if r[1].get('delivery')=='complete':
+                      completed=r;break
+                  time.sleep(2)
+              assert completed and completed[0]==200 and completed[1].get('reply') and completed[2]==origin
+              print('REPLY',hero,completed[1]['reply'])
+              ack=op('ack',cred);print('ACK',hero,ack);assert ack[0]==200 and ack[1].get('ok')
+              replay=op('result',cred);assert replay[1].get('reply')==completed[1]['reply'];print('RECOVERY',hero,'OK')
+          with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+              list(pool.map(hero_test,['oleshka','sanko']))
           PY
