@@ -34,9 +34,11 @@
   const credentials=p=>({conversationId:p.conversationId,deliveryKey:p.deliveryKey,clientIssue:p.clientIssue||''});
   async function recover(api,p,{attempts=8,wait=2500,onPhase=()=>{}}={}){
     onPhase('recovering');
+    p.notFound=false;
     for(let i=0;i<attempts;i++){
       const r=await request(api+'/result',credentials(p),8000);
       const result=terminal(r);if(result)return result;
+      p.notFound=r.status===404&&r.data?.delivery==='not_found';
       if(r.issue&&!p.clientIssue)p.clientIssue=r.issue;
       // 404 may mean the original request has not yet been admitted. Never
       // start a new generation automatically, even if the lookup misses.
@@ -45,7 +47,7 @@
     return {state:'pending'};
   }
   async function submit(api,p,payload,{allowLegacy=false,onPhase=()=>{},attempts=8,wait=2500}={}){
-    onPhase('sending');
+    p.notFound=false;onPhase('sending');
     const body={...payload,conversationId:p.conversationId,deliveryKey:p.deliveryKey};
     let r=await request(api+'/submit',body,100000);
     // Transitional compatibility only: a confirmed unsupported route cannot
