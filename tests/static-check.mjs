@@ -29,7 +29,9 @@ assert(app.includes("body.textContent = text"));
 assert(delivery.includes("data=await r.json()")&&delivery.includes("invalid_response"),
   'HTML and invalid JSON are handled in shared delivery client');
 assert(app.includes("!m.deliveryFailed"),'Only confirmed turns reach Gemini');
-assert(app.includes("conversation.push({role:'notice',text})"));
+assert(!app.includes("addNotice("),'Delivery faults must not enter character history');
+assert(!/Связь прервалась|Проверить получение ответа|повторной генерации|идентификатором/.test(app),'No delivery jargon in chat');
+assert(app.includes("scheduleRecovery()")&&app.includes("window.addEventListener('online'"),'Automatic silent recovery');
 assert(app.includes("pendingDelivery=HeroDelivery.newPending(conversationId,question)"));
 assert(app.includes("HeroDelivery.recover(API,p,{onPhase})"));
 assert(delivery.includes("quota_exhausted"));
