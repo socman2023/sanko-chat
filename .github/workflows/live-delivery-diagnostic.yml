@@ -14,52 +14,64 @@ jobs:
         run: |
           npm install --no-audit --no-fund playwright
           npx playwright install chromium
-      - name: Test silent recovery and character dialogue
+      - name: Check that stalled replies never lock chat
         run: |
           node --input-type=module <<'JS'
           import {chromium} from 'playwright';
           import assert from 'node:assert/strict';
-          const browser=await chromium.launch({headless:true});
+          const browser=await chromium.launch();
           let failed=false;
-          const forbidden=/Связь прервалась|Проверить получение ответа|повторной генерации|идентификатором|Запрос отправлен|Система/;
           for(const hero of ['oleshka','sanko']){
             const context=await browser.newContext();
             const page=await context.newPage();
-            const errors=[];page.on('pageerror',e=>errors.push(String(e)));
-            let submitted=0,recovered=0,acked=0;
-            let deliveryKey='';
-            const reply=hero==='oleshka'?'Здрав будь!':'Здрав будь, друже!';
+            const seen=[],errs=[],keys=new Map();
+            page.on('pageerror',e=>errs.push(String(e)));
+            const headers={'access-control-allow-origin':'*','content-type':'application/json','access-control-allow-methods':'POST, OPTIONS','access-control-allow-headers':'content-type'};
             try{
-              await page.route('https://'+hero+'-chat-api.boysinger2008.workers.dev/api/chat/**',async route=>{
+              await context.route('https://'+hero+'-chat-api.boysinger2008.workers.dev/api/chat/**',async route=>{
                 const req=route.request(),url=req.url();
-                const headers={'access-control-allow-origin':'*','content-type':'application/json','access-control-allow-methods':'POST, OPTIONS','access-control-allow-headers':'content-type'};
                 if(req.method()==='OPTIONS')return route.fulfill({status:204,headers});
-                const data=req.postDataJSON();
-                if(url.endsWith('/submit')){submitted++;deliveryKey=data.deliveryKey;return route.abort('failed');}
-                assert.equal(data.deliveryKey,deliveryKey);
-                if(url.endsWith('/result')){
-                  recovered++;
-                  await new Promise(r=>setTimeout(r,500));
-                  return route.fulfill({status:200,headers,body:JSON.stringify({reply,delivery:'complete'})});
+                const d=req.postDataJSON();
+                const respond=async(data,status=200)=>{try{await route.fulfill({status,headers,body:JSON.stringify(data)})}catch{}};
+                if(url.endsWith('/submit')){
+                  seen.push(d);keys.set(d.deliveryKey,d.message);
+                  if(d.message.startsWith('STALL')){
+                    await new Promise(r=>setTimeout(r,3500));
+                    return respond({reply:'STALE_REPLY',delivery:'complete'});
+                  }
+                  return respond({reply:'REPLY_'+d.message,delivery:'complete'});
                 }
-                if(url.endsWith('/ack')){acked++;return route.fulfill({status:200,headers,body:'{"ok":true}'});}
+                if(url.endsWith('/result')){
+                  seen.push({recover:true,...d});
+                  await new Promise(r=>setTimeout(r,3500));
+                  return respond({reply:'STALE_REPLY',delivery:'complete'});
+                }
+                if(url.endsWith('/ack'))return respond({ok:true});
                 return route.continue();
               });
-              await page.goto('https://socman2023.github.io/'+hero+'-chat/?testquiet=20261130c',{waitUntil:'domcontentloaded'});
-              const input=page.locator('textarea').first();
-              await input.fill('Привет!');
-              await page.locator('#send').click();
-              await page.waitForFunction(()=>!!document.querySelector('[role=status]')?.textContent.includes('…'),{},{timeout:10000});
-              assert(!forbidden.test(await page.locator('body').innerText()));
-              await page.waitForFunction(reply=>[...document.querySelectorAll('.bubble')].some(x=>x.textContent===reply),reply,{timeout:15000});
-              await page.waitForTimeout(500);
-              assert.equal(submitted,1);assert.equal(recovered,1);assert.equal(acked,1);
-              assert(!forbidden.test(await page.locator('body').innerText()));
-              assert.equal(errors.length,0,errors.join(';'));
-              console.log(hero,'PASS: interrupted submit, silent recovery, identical key, one submit, ack, no technical notices');
-            }catch(e){failed=true;console.log(hero,'FAIL',String(e),'page errors',errors);console.log((await page.locator('body').innerText().catch(()=>'' )).slice(-1000));}
+              const url='https://socman2023.github.io/'+hero+'-chat/?nonblocking=20261130d';
+              await page.goto(url,{waitUntil:'domcontentloaded'});
+              const input=page.locator('#input'), send=page.locator('#send'), newChat=page.locator('#new-chat');
+              const enabled=async()=>{assert(await input.isEnabled(),'input locked');assert(await send.isEnabled(),'send locked');assert(await newChat.isEnabled(),'new chat locked');};
+              const ask=async q=>{await input.fill(q);await send.click();};
+              const waitSeen=async fn=>{for(let i=0;i<100&&!seen.some(fn);i++)await new Promise(r=>setTimeout(r,50));assert(seen.some(fn),'expected request absent');};
+              const expectReply=async q=>page.getByText('REPLY_'+q,{exact:true}).waitFor({timeout:8000});
+              await ask('STALL_1');await waitSeen(x=>x.message==='STALL_1');await enabled();
+              await ask('SECOND');await expectReply('SECOND');await enabled();
+              assert.equal(seen.find(x=>x.message==='STALL_1').conversationId,seen.find(x=>x.message==='SECOND').conversationId);
+              await ask('STALL_2');await waitSeen(x=>x.message==='STALL_2');
+              await page.reload({waitUntil:'domcontentloaded'});
+              await waitSeen(x=>x.recover);await enabled();
+              await newChat.click();await page.locator('#confirm-new').click();await enabled();
+              await ask('THIRD');await expectReply('THIRD');
+              assert.notEqual(seen.find(x=>x.message==='STALL_2').conversationId,seen.find(x=>x.message==='THIRD').conversationId);
+              await page.waitForTimeout(4000);
+              assert.equal(await page.getByText('STALE_REPLY',{exact:true}).count(),0);
+              assert.equal(await page.getByText('STALL_2',{exact:true}).count(),0);
+              await enabled();assert.equal(errs.length,0,errs.join(';'));
+              console.log(hero,'PASS: new question during pending, reload during pending, new chat during recovery, obsolete replies discarded');
+            }catch(e){failed=true;console.log(hero,'FAIL',String(e),errs);}
             finally{await context.close();}
           }
-          await browser.close();
-          if(failed)process.exitCode=1;
+          await browser.close();if(failed)process.exitCode=1;
           JS
