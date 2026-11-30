@@ -20,7 +20,9 @@ jobs:
               req=urllib.request.Request(base+route,data=json.dumps(body).encode(),headers={'Content-Type':'application/json','Origin':'https://socman2023.github.io'},method='POST')
               try:
                   with urllib.request.urlopen(req,timeout=120) as r: code=r.status; raw=r.read()
-              except urllib.error.HTTPError as e: code=e.code; raw=e.read()
+              except urllib.error.HTTPError as e:
+                  code=e.code; raw=e.read()
+                  if code==403: print('HTTP 403 details',dict((k,v) for k,v in e.headers.items() if k.lower() in ('server','content-type','cf-ray','cf-mitigated','location')),repr(raw[:1200]))
               try: return code,json.loads(raw)
               except Exception: return code,{'non_json':True}
           failed=False
