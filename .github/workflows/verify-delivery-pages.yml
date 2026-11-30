@@ -1,0 +1,32 @@
+name: Verify published delivery frontends
+on:
+  push:
+    branches: [audit/sanko-clean-live-smoke-20261107]
+    paths: [.github/workflows/verify-delivery-pages.yml]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Check both production pages and public client scripts without model calls
+        run: |
+          node --input-type=module <<'NODE'
+          import assert from 'node:assert/strict';
+          for(const hero of ['sanko','oleshka']){
+            const base='https://socman2023.github.io/'+hero+'-chat/';
+            let ready=false;
+            for(let i=0;i<8;i++){
+              const r=await fetch(base+'?verify='+Date.now(),{signal:AbortSignal.timeout(10000),cache:'no-store'});
+              const html=await r.text();
+              const js=await fetch(base+'assets/delivery.js?v=20261130&verify='+Date.now(),{signal:AbortSignal.timeout(10000),cache:'no-store'});
+              const body=await js.text();
+              if(r.ok&&html.includes('delivery.js?v=20261130')&&js.ok&&body.includes('HeroDelivery')&&body.includes("api+'/result'")){
+                console.log('publishedUI',JSON.stringify({hero,http:r.status,clientHttp:js.status,delivery:true}));ready=true;break;
+              }
+              await new Promise(r=>setTimeout(r,4000));
+            }
+            assert(ready,hero+' Pages deployment not visible');
+          }
+          NODE
