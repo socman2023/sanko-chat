@@ -1,4 +1,4 @@
-name: HOSTKEY recovery client tests
+name: Verify restored Yandex gateway
 on:
   pull_request:
     branches: [main]
@@ -10,11 +10,20 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: recovery/hostkey-gateway-20261203
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-      - run: node --check assets/delivery.js && node --test tests/gateway-routing.test.mjs
-      - run: npm test
+      - run: |
+          python3 -u - <<'PY'
+          import urllib.request,urllib.error,json,uuid,secrets
+          url='https://d5d9l6jdevcr81g7r5na.k1mxzkh0.apigw.yandexcloud.net/chat'
+          origin='https://socman2023.github.io'
+          def call(method,body=None):
+              req=urllib.request.Request(url,method=method,headers={'Origin':origin,'Content-Type':'text/plain;charset=UTF-8','Access-Control-Request-Method':'POST'},data=json.dumps(body).encode() if body is not None else None)
+              try:
+                  with urllib.request.urlopen(req,timeout=15) as r:
+                      raw=r.read();return r.status,json.loads(raw) if raw else {},r.headers.get('Access-Control-Allow-Origin')
+              except urllib.error.HTTPError as e:return e.code,json.loads(e.read()),e.headers.get('Access-Control-Allow-Origin')
+          h=call('GET');print('HEALTH',h);assert h[0]==200 and h[1]['trustedIngress'] and h[1]['publicEnabled'] and h[2]==origin
+          o=call('OPTIONS');print('CORS',o);assert o[0]==204 and o[2]==origin
+          for hero in ['oleshka','sanko']:
+              r=call('POST',{'hero':hero,'op':'result','payload':{'conversationId':str(uuid.uuid4()),'deliveryKey':secrets.token_hex(32),'compact':True}})
+              print('SIGNED',hero,r);assert r[0]==404 and r[1].get('delivery')=='not_found' and r[2]==origin
+          PY
