@@ -4,7 +4,7 @@ import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
 import {webcrypto} from 'node:crypto';
 const source=readFileSync(new URL('../assets/delivery.js',import.meta.url),'utf8');
-const gateway='https://test.apigw.yandexcloud.net/chat';
+const gateway='https://chat-api.kniazhich.ru/chat';
 const api=hero=>'https://'+hero+'-chat-api.boysinger2008.workers.dev/api/chat';
 const id='d3537173-7bbd-48cf-b8d2-ac1c31a47ddf';
 const complete={delivery:'complete',reply:'test reply',model:'test'};
