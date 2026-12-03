@@ -1,0 +1,84 @@
+name: Restored Yandex live browser and Russian network tests
+on:
+  pull_request:
+    branches: [main]
+    paths: ['.github/workflows/live-delivery-diagnostic.yml']
+permissions:
+  contents: read
+jobs:
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --check assets/delivery.js && node --test tests/gateway-routing.test.mjs
+      - run: |
+          npm install --no-audit --no-fund playwright
+          npx playwright install chromium
+      - run: |
+          node --input-type=module <<'JS'
+          import {chromium} from 'playwright';
+          const browser=await chromium.launch({headless:true});
+          const g='https://d5d9l6jdevcr81g7r5na.k1mxzkh0.apigw.yandexcloud.net/chat';
+          try {
+            for(const hero of ['oleshka','sanko']){
+              const page=await browser.newPage();
+              const api='https://'+hero+'-chat-api.boysinger2008.workers.dev/api/chat';
+              let ready=false;
+              for(let i=0;i<20;i++){
+                await page.goto('https://socman2023.github.io/'+hero+'-chat/?verify='+Date.now(),{waitUntil:'domcontentloaded'});
+                ready=await page.evaluate(async g=>{
+                  const script=[...document.scripts].find(s=>s.src.includes('/assets/delivery.js'));
+                  if(!script||!globalThis.HeroDelivery||!script.src.includes('20261203-yandex-restored'))return false;
+                  return (await (await fetch(script.src,{cache:'no-store'})).text()).includes("const GATEWAY_URL='"+g+"'");
+                },g);
+                if(ready)break;
+                await new Promise(r=>setTimeout(r,4000));
+              }
+              console.log('PUBLISHED',hero,ready);if(!ready)throw Error('Pages update not visible');
+              const calls=[];
+              await page.route(api+'/**',async route=>{
+                calls.push({route:'direct',op:route.request().url().split('/').at(-1)});
+                await route.abort('failed');
+              });
+              page.on('request',r=>{if(r.url()===g&&r.method()==='POST'){try{const b=r.postDataJSON();calls.push({route:'gateway',op:b.op,hero:b.hero});}catch{}}});
+              const out=await page.evaluate(async api=>{
+                const p=HeroDelivery.newPending(crypto.randomUUID(),'Привет! Как дела?');
+                const r=await HeroDelivery.submit(api,p,{message:p.question,history:[]});
+                let ack=null;
+                if(r.state==='ready'){ack=await HeroDelivery.ack(api,p);}
+                return {state:r.state,route:p.route,model:r.data?.model,reply:r.data?.reply,error:r.data?.error,ack:ack?.data?.ok};
+              },api);
+              console.log('BROWSER',hero,JSON.stringify(out),JSON.stringify(calls));
+              if(out.state!=='ready'||out.route!=='gateway'||out.ack!==true||calls.filter(c=>c.route==='gateway'&&c.op==='submit').length!==1)throw Error('failover failed: '+hero);
+              await page.close();
+            }
+          }finally{await browser.close();}
+          JS
+  russia:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - run: |
+          python3 -u - <<'PY'
+          import json,urllib.request,time
+          base='https://api.globalping.io/v1/measurements'
+          def call(url,body=None):
+              req=urllib.request.Request(url,data=json.dumps(body).encode() if body is not None else None,headers={'Content-Type':'application/json','User-Agent':'HeroChat-network-diagnostic'})
+              with urllib.request.urlopen(req,timeout=20) as r:return json.load(r)
+          data={'type':'http','target':'d5d9l6jdevcr81g7r5na.k1mxzkh0.apigw.yandexcloud.net','locations':[{'magic':'Russia+eyeball-network'}],'limit':5,'measurementOptions':{'protocol':'HTTPS','request':{'method':'GET','path':'/chat','headers':{'Origin':'https://socman2023.github.io'}}}}
+          job=call(base,data)
+          print('CREATED',job)
+          for i in range(20):
+              out=call(base+'/'+job['id'])
+              if out.get('status')=='finished':break
+              time.sleep(2)
+          for x in out.get('results',[]):
+              p=x.get('probe',{});r=x.get('result',{})
+              print('PROBE',p.get('country'),p.get('city'),p.get('network'),r.get('status'),r.get('statusCode'),r.get('timings'),str(r.get('rawBody'))[:500])
+          PY
