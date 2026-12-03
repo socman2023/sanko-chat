@@ -40,19 +40,19 @@
     finally{clearTimeout(t);signal?.removeEventListener('abort',cancel);}
   }
 
-  // Verified public API Gateway; direct Worker remains primary. No client secrets.
-  const GATEWAY_URL='https://d5drb7roiblipd16mih3.g4vq2kuy.apigw.yandexcloud.net/chat';
+  // HOSTKEY backup; deploy only after end-to-end verification. No client secrets.
+  const GATEWAY_URL='https://chat-api.kniazhich.ru/chat';
   function gatewayFor(api){
     if(!GATEWAY_URL)return null;
     try{
       const u=new URL(api),g=new URL(GATEWAY_URL);
       const hero=({'oleshka-chat-api.boysinger2008.workers.dev':'oleshka','sanko-chat-api.boysinger2008.workers.dev':'sanko'})[u.hostname];
-      if(!hero||u.protocol!=='https:'||u.pathname!=='/api/chat'||g.protocol!=='https:'||!g.hostname.endsWith('.apigw.yandexcloud.net')||g.pathname!=='/chat'||g.username||g.password||g.search||g.hash)return null;
+      if(!hero||u.protocol!=='https:'||u.pathname!=='/api/chat'||g.protocol!=='https:'||g.hostname!=='chat-api.kniazhich.ru'||g.pathname!=='/chat'||g.username||g.password||g.search||g.hash)return null;
       return {url:g.href,hero};
     }catch{return null;}
   }
   function isTransportIssue(r){
-    return !!(r?.issue&&r.issue!=='cancelled')||[502,504].includes(r?.status)||['upstream_timeout','upstream_unavailable','gateway_public_disabled','pilot_access_denied','unverified_http_context','unverified_source_ip','gateway_signature_invalid'].includes(r?.data?.error);
+    return !!(r?.issue&&r.issue!=='cancelled')||[502,504].includes(r?.status)||['upstream_timeout','upstream_unavailable','gateway_busy','gateway_public_disabled','pilot_access_denied','unverified_http_context','unverified_source_ip','gateway_signature_invalid'].includes(r?.data?.error);
   }
   function routedRequest(api,op,body,ms,signal,route){
     const g=route==='gateway'&&gatewayFor(api);
