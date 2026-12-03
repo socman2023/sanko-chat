@@ -41,7 +41,7 @@
   }
 
   // Verified public API Gateway; direct Worker remains primary. No client secrets.
-  const GATEWAY_URL='https://d5drb7roiblipd16mih3.g4vq2kuy.apigw.yandexcloud.net/chat';
+  const GATEWAY_URL='https://d5d9l6jdevcr81g7r5na.k1mxzkh0.apigw.yandexcloud.net/chat';
   function gatewayFor(api){
     if(!GATEWAY_URL)return null;
     try{
