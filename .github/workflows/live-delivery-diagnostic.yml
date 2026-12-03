@@ -1,4 +1,4 @@
-name: Russian reachability of production API Gateway
+name: HOSTKEY recovery client tests
 on:
   pull_request:
     branches: [main]
@@ -10,21 +10,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:
-      - run: |
-          python3 -u - <<'PY'
-          import json,urllib.request,urllib.error,time
-          base='https://api.globalping.io/v1/measurements'
-          def call(url,body=None):
-              req=urllib.request.Request(url,data=json.dumps(body).encode() if body is not None else None,headers={'Content-Type':'application/json','User-Agent':'HeroChat-network-diagnostic'})
-              with urllib.request.urlopen(req,timeout=20) as r:return json.load(r)
-          data={'type':'http','target':'d5drb7roiblipd16mih3.g4vq2kuy.apigw.yandexcloud.net','locations':[{'magic':'Russia+eyeball-network'}],'limit':5,'measurementOptions':{'protocol':'HTTPS','request':{'method':'GET','path':'/chat','headers':{'Origin':'https://socman2023.github.io'}}}}
-          job=call(base,data)
-          print('CREATED',job)
-          for i in range(20):
-              out=call(base+'/'+job['id'])
-              if out.get('status')=='finished':break
-              time.sleep(2)
-          for x in out.get('results',[]):
-              p=x.get('probe',{});r=x.get('result',{})
-              print('PROBE',p.get('country'),p.get('city'),p.get('network'),r.get('status'),r.get('statusCode'),r.get('timings'),str(r.get('rawBody'))[:500])
-          PY
+      - uses: actions/checkout@v4
+        with:
+          ref: recovery/hostkey-gateway-20261203
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --check assets/delivery.js && node --test tests/gateway-routing.test.mjs
+      - run: npm test
